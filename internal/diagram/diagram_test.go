@@ -193,12 +193,45 @@ func TestLabelLayout(t *testing.T) {
 │abcde│
 └─────┘
 `, Point{5, 1}},
-		{"too many lines shows the first ones", 5, 4, "a\nb\nc", `
+		{"too many lines shows the first ones and marks the cut", 5, 4, "a\nb\nc", `
 ┌───┐
 │ a │
-│ b │
+│ b…│
 └───┘
 `, Point{3, 2}},
+		{"long line wraps at the spaces, each row centred", 12, 5, "one two three four", `
+┌──────────┐
+│ one two  │
+│three four│
+│          │
+└──────────┘
+`, Point{10, 2}},
+		{"wrapped and typed line breaks together", 9, 6, "ab cd ef\nx", `
+┌───────┐
+│ ab cd │
+│  ef   │
+│   x   │
+│       │
+└───────┘
+`, Point{5, 3}},
+		{"word wider than the box is broken", 6, 5, "abcdefghij", `
+┌────┐
+│abcd│
+│efgh│
+│ ij │
+└────┘
+`, Point{4, 3}},
+		{"wrapped rows that do not fit are cut", 8, 4, "one two three four", `
+┌──────┐
+│ one  │
+│ two… │
+└──────┘
+`, Point{6, 2}},
+		{"the mark takes the last cell of a full row", 8, 3, "abc de fgh", `
+┌──────┐
+│abc d…│
+└──────┘
+`, Point{5, 1}},
 		{"one cell of interior", 3, 3, "long", `
 ┌─┐
 │…│
@@ -232,8 +265,8 @@ func TestLabelLayout(t *testing.T) {
 			if want := picture(tt.want); got != want {
 				t.Errorf("got:\n%s\nwant:\n%s", got, want)
 			}
-			if c := box.LabelCaret(false); c != tt.caret {
-				t.Errorf("LabelCaret() = %v, want %v", c, tt.caret)
+			if c := box.LabelLayout(0, 0).Cell(len([]rune(tt.label))); c != tt.caret {
+				t.Errorf("cell after the last character = %v, want %v", c, tt.caret)
 			}
 			if box.Label != tt.label {
 				t.Errorf("layout changed the label to %q", box.Label)

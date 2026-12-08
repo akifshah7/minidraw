@@ -20,13 +20,17 @@ type Shape interface {
 	paint(r *Raster, tag Tag)
 }
 
-// Box is a rectangle outline with an optional label centred inside it.
+// Box is a rectangle outline with an optional label inside it.
 type Box struct {
 	id ID
 	// Rect includes the border, so the smallest box is 2 by 2.
 	Rect Rect
-	// Label may hold several lines separated by "\n".
+	// Label is the text as it was typed, which may hold several lines
+	// separated by "\n". How it is broken to fit the box is worked out when
+	// it is drawn; see LabelLayout.
 	Label string
+	// Style is how the border is drawn.
+	Style Style
 }
 
 func (b *Box) ID() ID                { return b.id }
@@ -44,99 +48,36 @@ func (b *Box) OnEdge(p Point) bool {
 	return b.Rect.Contains(p) && !b.Interior().Contains(p)
 }
 
-// PlacedText is one line of text and the cell its first character goes in.
-type PlacedText struct {
-	At   Point
-	Text string
-}
-
-// LabelLayout places the label inside the box. A box on its own has it
-// centred both ways. A box with other boxes inside it (title true; see
-// IsContainer) has it as a title in the top left corner, in the first row
-// under the top edge, where the boxes inside leave it alone.
-//
-// Either way a line wider than the interior is cut off with "…" and the
-// label is limited to as many lines as the interior has rows. The label
-// itself is never changed, so a larger box shows it in full again.
-func (b *Box) LabelLayout(title bool) []PlacedText {
-	in := b.Interior()
-	if b.Label == "" || in.Empty() {
-		return nil
-	}
-	lines := strings.Split(b.Label, "\n")
-	if len(lines) > in.H {
-		lines = lines[:in.H]
-	}
-	x, y, w := in.X, in.Y, in.W
-	if title {
-		x, w = b.titleStart(lines), in.Right()-b.titleStart(lines)+1
-	} else {
-		y += (in.H - len(lines)) / 2
-	}
-	out := make([]PlacedText, len(lines))
-	for i, line := range lines {
-		rs := []rune(line)
-		if len(rs) > w {
-			rs = append(rs[:w-1:w-1], '…')
-		}
-		at := Point{X: x, Y: y + i}
-		if !title {
-			at.X += (w - len(rs)) / 2
-		}
-		out[i] = PlacedText{At: at, Text: string(rs)}
-	}
-	return out
-}
-
-// titleStart is the column a title starts in: one cell in from the edge,
-// level with boxes drawn a cell inside, unless the title needs that cell.
-func (b *Box) titleStart(lines []string) int {
-	in := b.Interior()
-	for _, line := range lines {
-		if len([]rune(line)) >= in.W {
-			return in.X
-		}
-	}
-	return in.X + 1
-}
-
-// LabelCaret is the cell where the next character typed at the end of the
-// label would appear, for showing a cursor while the label is edited. title
-// is as for LabelLayout.
-func (b *Box) LabelCaret(title bool) Point {
-	in := b.Interior()
-	if in.Empty() {
-		return Point{X: b.Rect.X, Y: b.Rect.Y}
-	}
-	layout := b.LabelLayout(title)
-	if len(layout) == 0 {
-		if title {
-			return Point{X: min(in.X+1, in.Right()), Y: in.Y}
-		}
-		return Point{X: in.X + in.W/2, Y: in.Y + (in.H-1)/2}
-	}
-	last := layout[len(layout)-1]
-	n := len([]rune(last.Text))
-	if n == 0 && !title {
-		return Point{X: in.X + in.W/2, Y: last.At.Y}
-	}
-	// A centred line grows on both sides, so the caret sits just past where
-	// the line ends now, kept inside the interior.
-	return Point{X: min(last.At.X+n, in.Right()), Y: last.At.Y}
-}
-
 // paint draws the border. The label is drawn by paintLabel, since where it
 // goes depends on the other boxes.
 func (b *Box) paint(r *Raster, tag Tag) {
 	x0, y0, x1, y1 := b.Rect.X, b.Rect.Y, b.Rect.Right(), b.Rect.Bottom()
+	r.style = b.Style
 	r.stroke(Point{x0, y0}, Point{x1, y0}, tag)
 	r.stroke(Point{x1, y0}, Point{x1, y1}, tag)
 	r.stroke(Point{x1, y1}, Point{x0, y1}, tag)
 	r.stroke(Point{x0, y1}, Point{x0, y0}, tag)
+	r.style = Single
+	if b.Style == Rounded {
+		for _, corner := range []Point{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}} {
+			if c := r.cell(corner); c != nil && !r.hidden(corner) {
+				c.Round = true
+			}
+		}
+	}
 }
 
-func (b *Box) paintLabel(r *Raster, tag Tag, title bool) {
-	for _, pl := range b.LabelLayout(title) {
+// paintLabel draws the label: as a title on at most titleRows rows, or
+// centred if that is 0.
+func (b *Box) paintLabel(r *Raster, tag Tag, titleRows int) {
+	if b.Label == "" {
+		return
+	}
+	top := 0
+	if b == r.scrolled {
+		top = r.scrollTop
+	}
+	for _, pl := range b.LabelLayout(titleRows, top).Placed() {
 		r.write(pl.At, pl.Text, tag)
 	}
 }

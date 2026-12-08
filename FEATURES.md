@@ -18,8 +18,9 @@ are covered by tests.
 ## 2. Drawing (done)
 
 - [x] Box: `b` marks one corner, move, `Enter` or `b` marks the other
-- [x] Box label: typed straight after placing the box, centred, several lines with Alt+Enter
-- [x] Label wider or taller than its box is cut with `…` on screen and kept in full
+- [x] Box label: typed straight after placing the box, centred; `Enter` starts a new line and `Esc` is done
+- [x] A label too long for one row is broken at the spaces to fit the box, every row centred; a word wider than the box is broken where the row is full
+- [x] A label with more rows than its box has is cut: the rows that fit show, the last ends in `…`, nothing crosses the border, and the label is kept in full
 - [x] Container title: a box with boxes inside shows its label top left, just under its top edge, instead of centred
 - [x] The title takes that place by itself, whichever was drawn first: a container drawn around boxes, or a box put inside a labelled one
 - [x] The title is still the box's label: `e` on the container edits it
@@ -31,8 +32,8 @@ are covered by tests.
 - [x] Lines that stay inside a box (dividers, lines inside a container) and boxes inside a box still show
 - [x] Snapping: a line end one cell short of a box edge moves onto it and joins with `├ ┤ ┬ ┴`, when the line is placed and when a box is placed next to it
 - [x] Ends two or more cells away, running alongside an edge, or already on one are left where they are
-- [x] Free text anywhere: `t`, type, `Enter`; several lines with Alt+Enter
-- [x] `e` (or `Enter`) on a box or text types into it again; `Esc` puts back what was there
+- [x] Free text anywhere: `t`, type, `Esc`; `Enter` starts a new line
+- [x] `e` (or `Enter`) on a box or text types into it again; `Ctrl+C` puts back what was there
 - [x] The shape being placed is previewed, highlighted, exactly as placing will leave it
 - [x] Pasted text is typed into a text or label and never run as commands
 
@@ -45,14 +46,31 @@ are covered by tests.
 
 ## 4. Editing shapes
 
-- [ ] Select the shape under the cursor; show what is selected
-- [ ] Delete
-- [ ] Move a shape with the arrow keys
-- [ ] Resize a box; move the end or a corner of a line
+- [x] Select the shape under the cursor (`s`); selected shapes are highlighted and carry `◆` marks, which show in a plain text screen and leave the box's style in view
+- [x] Where shapes overlap, the one showing in the cell is picked first: text, then a box if the cursor is on its border, then a line, then the box the cursor is inside; `s` again steps to the ones underneath
+- [x] Add shapes to the selection one at a time, or take them out (`a`)
+- [x] Select several shapes by marking an area (`v`): every shape wholly inside is added
+- [x] Delete the selection (`d` or the Delete key)
+- [x] Move the selection with the arrow keys (`m`); it stops at the canvas edge as one; `Esc` puts it back
+- [x] Resize a box by any corner (`r`, `Tab` for the next corner); several selected boxes change by the same amount
+- [x] Move the end or a corner of a line (`r`, `Tab` for the next point); the rest of the line follows and stays straight
 - [ ] Undo and redo
-- [ ] Move the caret inside a text or label while typing (now: add and delete at the end only)
-- [ ] Select several shapes (rectangle sweep), move and delete them together
-- [ ] Copy, cut, paste, duplicate
+- [x] Move the caret inside a text or label while typing: arrow keys, `Home` and `End`; characters go in at the caret, `Backspace` and `Delete` take them out there
+- [x] Resizing a box breaks its label into rows again for the new size
+- [x] The status line says which part of a label is cut: while it is typed, while its box is resized, and when the box is selected
+- [x] A label with more rows than its box shows scrolls with the caret while it is edited
+- [x] A title is broken into rows too, and keeps to the rows above the boxes inside
+- [ ] Say so in the status line when a box put, moved or pasted inside another leaves the outer box's title cut (now: only the `…` shows, until the outer box is selected or edited)
+- [ ] Up and Down keep the column the caret set out from, across shorter rows (now: the column it is in, so a short row pulls it left)
+- [ ] `End` on a row that ends inside a word too wide for the box keeps the caret on that row (now: it shows at the start of the next row)
+- [x] Copy (`c`), cut (`x`) and paste (`p`) the selection; the pasted shapes land with their top left corner at the cursor and are selected
+- [x] Duplicate the selection (`+`): a copy a step down and right, selected
+- [x] Box styles: single, double, rounded, heavy and dashed, set on the selected boxes with `1` to `5`
+- [x] The style stays with the box when it is moved, resized, duplicated, copied or cut and pasted
+- [ ] Style for new boxes: the one used last, or one chosen before drawing (now: always single)
+- [x] Lines join boxes of every style, in the nearest character there is where the exact join does not exist
+- [x] Shapes copied together stay together: a line copied with its boxes ends on the copies
+- [x] A paste never lands exactly on a shape just like it (it steps aside) or off the canvas, and pasting with nothing copied only says so
 - [ ] Bring to front, send to back
 - [ ] Lines with more than one corner, drawn point by point
 - [ ] Keep the title row clear: a box placed in a container's title row is moved down a row or refused, so the title never overwrites an edge
@@ -87,7 +105,7 @@ are covered by tests.
 - [ ] Help screen listing the keys
 - [ ] Mouse: click to move the cursor, drag to draw and move, wheel to scroll
 - [ ] Double-width characters (CJK, emoji) in text and labels
-- [ ] Line styles: dashed, double, heavy; rounded box corners
+- [ ] Line styles: dashed, double, heavy
 - [ ] Colour for shapes
 - [ ] Grow the canvas when drawing reaches its edge
 - [ ] Jump to a shape by searching its text

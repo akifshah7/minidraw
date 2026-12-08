@@ -25,6 +25,9 @@ var named = map[string]Key{
 	"esc":   {Code: Esc},
 	"bs":    {Code: Backspace},
 	"tab":   {Code: Tab},
+	"del":   {Code: Delete},
+	"home":  {Code: Home},
+	"end":   {Code: End},
 	"space": {Code: Rune, Rune: ' '},
 	"lt":    {Code: Rune, Rune: '<'},
 	"gt":    {Code: Rune, Rune: '>'},
@@ -34,7 +37,8 @@ var named = map[string]Key{
 // keyboard. Ordinary characters are typed as they stand. Anything else is
 // written between angle brackets:
 //
-//	<Up> <Down> <Left> <Right> <Enter> <Esc> <BS> <Tab> <Space>
+//	<Up> <Down> <Left> <Right> <Enter> <Esc> <BS> <Tab> <Del> <Space>
+//	<Home> <End>
 //	<lt> <gt>            the characters < and >
 //	<S-Right> <C-Up>     with Shift, Ctrl or Alt (A-) held; they combine
 //	<C-c> <A-Enter>      Ctrl or Alt with a letter or a named key

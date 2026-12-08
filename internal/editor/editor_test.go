@@ -173,7 +173,7 @@ func TestBoxWithLabel(t *testing.T) {
 	s.wantMode(editor.TypeLabel)
 	s.wantShapes(1)
 	s.wantCursor(6, 2)
-	s.wantStatus(" LABEL  6,2 │ ", "Enter done")
+	s.wantStatus(" LABEL  6,2 │ ", "Esc done", "Enter new line", "Ctrl+C cancel")
 
 	s.play("API")
 	s.wantCanvas(`
@@ -185,7 +185,7 @@ func TestBoxWithLabel(t *testing.T) {
 `)
 	s.wantCursor(7, 2)
 
-	s.play("<Enter>")
+	s.play("<Esc>")
 	s.wantMode(editor.Normal)
 	s.wantCursor(11, 4)
 	s.wantStatus(" NORMAL  11,4 │ ")
@@ -203,7 +203,7 @@ func TestBoxCornersInAnyOrder(t *testing.T) {
 	s := start(t, 40, 8)
 	// Start at the bottom right, finish at the top left, and mark the second
 	// corner with b instead of Enter.
-	s.play("<Right*9><Down*3>b<Left*6><Up*2>b<Enter>")
+	s.play("<Right*9><Down*3>b<Left*6><Up*2>b<Esc>")
 	s.wantCanvas(`
 
    ┌─────┐
@@ -293,17 +293,17 @@ func TestLineNeedsAnEnd(t *testing.T) {
 // The preview while placing already shows the joins the line will make.
 func TestLinesJoinWhatTheyMeet(t *testing.T) {
 	s := start(t, 40, 14)
-	s.play("b<Right*4><Down*2><Enter>a<Enter>") // box a at 0,0
-	s.play("<Up>l<Right*7>")                    // line from its right edge, not placed yet
+	s.play("b<Right*4><Down*2><Enter>a<Esc>") // box a at 0,0
+	s.play("<Up>l<Right*7>")                  // line from its right edge, not placed yet
 	s.wantCanvas(`
 ┌───┐
 │ a ├───────
 └───┘
 `)
-	s.play("<Enter><Up>b<Right*4><Down*2><Enter>b<Enter>") // box b at 11,0, over the line's end
-	s.play("<Left*8><Up*2>l<Down*6><Enter>")               // down across the first line
-	s.play("<Left*5><Up>l<Right*10><Up*3><Enter>")         // across it too, then up into b's bottom edge
-	s.play("<Left*10><Down*5>l<Right*10><Up*2>")           // up into that line's bend, not placed yet
+	s.play("<Enter><Up>b<Right*4><Down*2><Enter>b<Esc>") // box b at 11,0, over the line's end
+	s.play("<Left*8><Up*2>l<Down*6><Enter>")             // down across the first line
+	s.play("<Left*5><Up>l<Right*10><Up*3><Enter>")       // across it too, then up into b's bottom edge
+	s.play("<Left*10><Down*5>l<Right*10><Up*2>")         // up into that line's bend, not placed yet
 	s.wantCanvas(`
 ┌───┐  │   ┌───┐
 │ a ├──┼───┤ b │
@@ -330,7 +330,7 @@ func TestLinesJoinWhatTheyMeet(t *testing.T) {
 func TestFreeText(t *testing.T) {
 	s := start(t, 80, 8).play("<Right*2><Down>t")
 	s.wantMode(editor.TypeText)
-	s.wantStatus(" TEXT  2,1 │ ", "Alt+Enter new line")
+	s.wantStatus(" TEXT  2,1 │ ", "Esc done", "Enter new line", "Ctrl+C cancel")
 
 	// Letters that are commands elsewhere are just letters here.
 	s.play("quit blt")
@@ -342,27 +342,31 @@ func TestFreeText(t *testing.T) {
 	s.wantStatus(" TEXT  10,1 │ ")
 	s.wantShapes(0)
 
-	s.play("<BS*3>e<A-Enter>two<C-j><lt>3<gt>")
+	// Enter starts a new line, and so do Alt+Enter and Ctrl+J.
+	s.play("<BS*3>e<Enter>two<C-j><lt>3<gt><A-Enter>4")
 	s.wantCanvas(`
 
   quit e
   two
   <3>
+  4
 `)
-	s.wantCursor(5, 3)
+	s.wantCursor(3, 4)
+	s.wantMode(editor.TypeText)
+	s.wantShapes(0)
 
-	s.play("<Enter>")
+	s.play("<Esc>")
 	s.wantMode(editor.Normal)
 	s.wantCursor(2, 1)
 	s.wantShapes(1)
 	text := s.Editor.Doc().Shapes()[0].(*diagram.Text)
-	if text.At != (diagram.Point{X: 2, Y: 1}) || text.Content != "quit e\ntwo\n<3>" {
+	if text.At != (diagram.Point{X: 2, Y: 1}) || text.Content != "quit e\ntwo\n<3>\n4" {
 		t.Errorf("text = %+v", text)
 	}
 }
 
 func TestTextThatEndsEmptyIsNotKept(t *testing.T) {
-	for _, script := range []string{"t<Enter>", "tabc<Esc>", "tabc<C-c>", "t  <A-Enter> <Enter>", "tab<BS*5><Enter>"} {
+	for _, script := range []string{"t<Esc>", "tabc<C-c>", "t  <Enter> <A-Enter><C-j><Esc>", "tab<BS*5><Esc>"} {
 		s := start(t, 40, 8).play(script)
 		s.wantMode(editor.Normal)
 		s.wantShapes(0)
@@ -372,10 +376,10 @@ func TestTextThatEndsEmptyIsNotKept(t *testing.T) {
 
 func TestEditExistingLabelAndText(t *testing.T) {
 	s := start(t, 80, 8)
-	s.play("b<Right*9><Down*2><Enter>web<Enter>") // box 0,0 10x3 labelled web
-	s.play("<Right*3><Up>tnote<Enter>")           // text at 12,1
+	s.play("b<Right*9><Down*2><Enter>web<Esc>") // box 0,0 10x3 labelled web
+	s.play("<Right*3><Up>tnote<Esc>")           // text at 12,1
 
-	// e anywhere on the box edits its label; Esc puts the old one back.
+	// e anywhere on the box edits its label; Ctrl+C puts the old one back.
 	s.play("<Left*12>e")
 	s.wantMode(editor.TypeLabel)
 	s.play("<BS*3>database")
@@ -384,13 +388,7 @@ func TestEditExistingLabelAndText(t *testing.T) {
 │database│  note
 └────────┘
 `)
-	s.play("x")
-	s.wantCanvas(`
-┌────────┐
-│databas…│  note
-└────────┘
-`)
-	s.play("<Esc>")
+	s.play("<C-c>")
 	s.wantMode(editor.Normal)
 	s.wantCanvas(`
 ┌────────┐
@@ -398,8 +396,8 @@ func TestEditExistingLabelAndText(t *testing.T) {
 └────────┘
 `)
 
-	// Enter is the same as e, and Enter again keeps the change.
-	s.play("<Enter> 2<Enter>")
+	// Enter is the same as e, and Esc keeps the change.
+	s.play("<Enter> 2<Esc>")
 	s.wantCanvas(`
 ┌────────┐
 │ web 2  │  note
@@ -410,7 +408,7 @@ func TestEditExistingLabelAndText(t *testing.T) {
 	s.play("<Right*14>e")
 	s.wantMode(editor.TypeText)
 	s.wantCursor(16, 1)
-	s.play("s<Enter>")
+	s.play("s<Esc>")
 	s.wantCanvas(`
 ┌────────┐
 │ web 2  │  notes
@@ -419,7 +417,7 @@ func TestEditExistingLabelAndText(t *testing.T) {
 	s.wantShapes(2)
 
 	// Emptying a text removes it, and says so.
-	s.play("e<BS*5><Enter>")
+	s.play("e<BS*5><Esc>")
 	s.wantShapes(1)
 	s.wantStatus(" NORMAL  14,1 │ ", "Text removed")
 
@@ -436,17 +434,17 @@ func TestEditExistingLabelAndText(t *testing.T) {
 
 func TestTextInsideBoxIsEditedBeforeTheBox(t *testing.T) {
 	s := start(t, 40, 8)
-	s.play("b<Right*9><Down*4><Enter><Enter>") // unlabelled box
-	s.play("<Left*7><Up*3>thi<Enter>")         // text at 2,1 inside it
+	s.play("b<Right*9><Down*4><Enter><Esc>") // unlabelled box
+	s.play("<Left*7><Up*3>thi<Esc>")         // text at 2,1 inside it
 	s.play("e")
 	s.wantMode(editor.TypeText)
-	s.play("<Esc><Down>e")
+	s.play("<C-c><Down>e")
 	s.wantMode(editor.TypeLabel)
 }
 
 func TestMovingAndScrolling(t *testing.T) {
 	s := start(t, 20, 6) // 20 columns by 5 rows of canvas
-	s.play("thome<Enter>")
+	s.play("thome<Esc>")
 
 	s.play("<Right*15>")
 	s.wantCursor(15, 0)
@@ -461,7 +459,7 @@ func TestMovingAndScrolling(t *testing.T) {
 
 	// Typing scrolls along with the text, and the view stays where that
 	// left it.
-	s.play("<Right*14>tfar<Enter>")
+	s.play("<Right*14>tfar<Esc>")
 	s.wantStatus(" NORMAL  30,0")
 	s.wantCursor(12, 0)
 	s.wantCanvas("            far")
@@ -510,7 +508,7 @@ func TestJumpsWithModifiers(t *testing.T) {
 	}
 
 	// Jumps work while placing a shape too.
-	s.play("b<S-Right><S-Down><Enter><Enter>")
+	s.play("b<S-Right><S-Down><Enter><Esc>")
 	box := s.Editor.Doc().Shapes()[0].(*diagram.Box)
 	if box.Rect != (diagram.Rect{X: 0, Y: 0, W: 9, H: 5}) {
 		t.Errorf("box placed with jumps = %+v, want 9x5 at 0,0", box.Rect)
@@ -534,7 +532,7 @@ func TestTextStopsAtCanvasEdges(t *testing.T) {
 	s.wantStatus(" TEXT  29,9 │ ", "No room")
 	s.play("<A-Enter>")
 	s.wantStatus(" TEXT  29,9 │ ", "No room")
-	s.play("<Enter>")
+	s.play("<Esc>")
 	s.wantShapes(1)
 	if text := s.Editor.Doc().Shapes()[0].(*diagram.Text); text.Content != "en" {
 		t.Errorf("text = %q, want only the part that fits, \"en\"", text.Content)
@@ -546,7 +544,7 @@ func TestTextStopsAtCanvasEdges(t *testing.T) {
 
 func TestCanvasSmallerThanScreen(t *testing.T) {
 	s := startOn(t, diagram.New(10, 3), 14, 6)
-	s.play("b<Right*20><Down*20><Enter>ok<Enter>")
+	s.play("b<Right*20><Down*20><Enter>ok<Esc>")
 	s.wantCanvas(`
 ┌────────┐░░░░
 │   ok   │░░░░
@@ -562,8 +560,8 @@ func TestCanvasSmallerThanScreen(t *testing.T) {
 
 func TestResize(t *testing.T) {
 	s := start(t, 30, 8)
-	s.play("b<Right*7><Down*2><Enter>one<Enter>")
-	s.play("<Right*17><Down>tx<Enter>") // text at 24,3; the cursor stays on it
+	s.play("b<Right*7><Down*2><Enter>one<Esc>")
+	s.play("<Right*17><Down>tx<Esc>") // text at 24,3; the cursor stays on it
 	picture := `
 ┌──────┐
 │ one  │
@@ -606,7 +604,7 @@ func TestTinyScreens(t *testing.T) {
 	for w := 1; w <= 6; w++ {
 		for h := 1; h <= 4; h++ {
 			s := start(t, w, h)
-			s.play("b<Right*3><Down*2><Enter>ab<Enter>l<Right*9><Down*9><Enter>thello<A-Enter>x<Enter>q")
+			s.play("b<Right*3><Down*2><Enter>ab<Esc>l<Right*9><Down*9><Enter>thello<A-Enter>x<Esc>q")
 			s.wantMode(editor.ConfirmQuit)
 			s.wantShapes(3)
 			s.play("<Resize 30x10>n")
@@ -679,11 +677,11 @@ func TestPaste(t *testing.T) {
    q    two
 `)
 	s.wantCursor(11, 2)
-	s.play("<Enter>")
+	s.play("<Esc>")
 	s.wantShapes(2)
 
 	// Into a label as well.
-	s.play("<Down*3>b<Right*12><Down*3><Enter>").press(input.Key{Code: input.Paste, Text: "a\nb"}).play("<Enter>")
+	s.play("<Down*3>b<Right*12><Down*3><Enter>").press(input.Key{Code: input.Paste, Text: "a\nb"}).play("<Esc>")
 	box := s.Editor.Doc().Shapes()[2].(*diagram.Box)
 	if box.Label != "a\nb" {
 		t.Errorf("label after paste = %q", box.Label)
@@ -729,10 +727,19 @@ func TestRandomKeys(t *testing.T) {
 		"<Up>", "<Down>", "<Left>", "<Right>", "<Up>", "<Down>", "<Left>", "<Right>",
 		"<S-Up>", "<S-Down>", "<S-Left>", "<S-Right>", "<C-Right>", "<A-Down>",
 		"b", "b", "l", "l", "t", "t", "e", "q", "y", "n", "a", "z", "<Space>", "é", "漢",
-		"<Enter>", "<Enter>", "<Enter>", "<Esc>", "<BS>", "<Tab>", "<A-Enter>", "<C-j>", "<C-c>",
+		"s", "s", "a", "v", "v", "m", "m", "r", "r", "d", "<Del>", "c", "x", "p", "p", "+",
+		"1", "2", "3", "4", "5",
+		"<Enter>", "<Enter>", "<Enter>", "<Esc>", "<Esc>", "<Esc>", "<BS>", "<Tab>", "<A-Enter>", "<C-j>", "<C-c>",
+		"<Home>", "<End>", "<C-a>", "<C-e>",
 		"<Resize 1x1>", "<Resize 3x2>", "<Resize 7x4>", "<Resize 20x8>", "<Resize 20x8>", "<Resize 33x13>",
 	}
 	rng := rand.New(rand.NewSource(11))
+	picked := 0
+	defer func() {
+		if picked == 0 {
+			t.Error("nothing was ever selected, so selecting was not tried")
+		}
+	}()
 	for round := 0; round < 60; round++ {
 		doc := diagram.New(8+rng.Intn(40), 4+rng.Intn(16))
 		s := startOn(t, doc, 20, 8)
@@ -764,17 +771,48 @@ func TestRandomKeys(t *testing.T) {
 				if !doc.Bounds().ContainsRect(sh.Bounds()) {
 					t.Fatalf("round %d: shape %#v is not inside the canvas\nscript: %s", round, sh, script.String())
 				}
+				if why := malformed(sh); why != "" {
+					t.Fatalf("round %d: shape %#v %s\nscript: %s", round, sh, why, script.String())
+				}
+			}
+			for _, sh := range s.Editor.Selected() {
+				picked++
+				if sh.ID() == 0 {
+					t.Fatalf("round %d: a shape that is not in the document is selected\nscript: %s", round, script.String())
+				}
 			}
 		}
 	}
+}
+
+// malformed says what is wrong with a shape that moving or resizing must
+// never leave behind, or "" if it is fine.
+func malformed(sh diagram.Shape) string {
+	switch sh := sh.(type) {
+	case *diagram.Box:
+		if sh.Rect.W < 2 || sh.Rect.H < 2 {
+			return "is smaller than 2 by 2"
+		}
+	case *diagram.Line:
+		if len(sh.Points) < 2 {
+			return "has fewer than two points"
+		}
+		for i := 1; i < len(sh.Points); i++ {
+			a, b := sh.Points[i-1], sh.Points[i]
+			if a == b || (a.X != b.X && a.Y != b.Y) {
+				return "has a part that is not straight or has no length"
+			}
+		}
+	}
+	return ""
 }
 
 // Boxes are opaque: a line drawn across one is hidden inside it, already in
 // the preview, and the label is left alone.
 func TestLineAcrossABoxStopsAtItsEdges(t *testing.T) {
 	s := start(t, 60, 10)
-	s.play("<Right*6><Down>b<Right*10><Down*2><Enter>api<Enter>") // box 6,1 to 16,3
-	s.play("<Left*16><Up>l<Right*22>")                            // from 0,2 to 22,2, not placed yet
+	s.play("<Right*6><Down>b<Right*10><Down*2><Enter>api<Esc>") // box 6,1 to 16,3
+	s.play("<Left*16><Up>l<Right*22>")                          // from 0,2 to 22,2, not placed yet
 	want := `
 
       ┌─────────┐
@@ -800,7 +838,7 @@ func TestLineAcrossABoxStopsAtItsEdges(t *testing.T) {
 ──────┤         ├──────
       └─────────┘
 `)
-	s.play("<Enter>api<Enter>")
+	s.play("<Enter>api<Esc>")
 	s.wantCanvas(want)
 }
 
@@ -826,7 +864,7 @@ func TestLineEndingNextToABoxSnapsOntoIt(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := start(t, 60, 12)
-			s.play("<Right*6><Down>b<Right*4><Down*2><Enter>x<Enter><Left*10><Up*3>") // box 6,1 to 10,3; back to 0,0
+			s.play("<Right*6><Down>b<Right*4><Down*2><Enter>x<Esc><Left*10><Up*3>") // box 6,1 to 10,3; back to 0,0
 			s.play(tt.script)
 			s.wantCanvas(tt.want) // the preview already shows the join
 			s.play("<Enter>")
@@ -841,9 +879,9 @@ func TestLineEndingNextToABoxSnapsOntoIt(t *testing.T) {
 	// From above and below, and starting next to the box instead of ending
 	// there.
 	s := start(t, 60, 12)
-	s.play("<Right*6><Down*3>b<Right*4><Down*2><Enter>x<Enter>") // box 6,3 to 10,5
-	s.play("<Left*2><Up*5>l<Down*2><Enter>")                     // 8,0 down to 8,2
-	s.play("<Down*4>l<Down*2><Enter>")                           // from 8,6, just under the box, down to 8,8
+	s.play("<Right*6><Down*3>b<Right*4><Down*2><Enter>x<Esc>") // box 6,3 to 10,5
+	s.play("<Left*2><Up*5>l<Down*2><Enter>")                   // 8,0 down to 8,2
+	s.play("<Down*4>l<Down*2><Enter>")                         // from 8,6, just under the box, down to 8,8
 	s.wantCanvas(`
         │
         │
@@ -904,7 +942,7 @@ func TestBoxPlacedNextToALineEndPullsItIn(t *testing.T) {
 		t.Errorf("line ends at %v after cancelling the box, want 5,2", line.Points[1])
 	}
 
-	s.play("<Left*4><Up*2>b<Right*4><Down*2><Enter><Enter>")
+	s.play("<Left*4><Up*2>b<Right*4><Down*2><Enter><Esc>")
 	s.wantCanvas(want)
 	if line.Points[1] != (diagram.Point{X: 6, Y: 2}) {
 		t.Errorf("line ends at %v after placing the box, want it on the edge at 6,2", line.Points[1])
@@ -915,10 +953,10 @@ func TestBoxPlacedNextToALineEndPullsItIn(t *testing.T) {
 // first, since that is the one showing there.
 func TestEditPicksTheBoxShowingUnderTheCursor(t *testing.T) {
 	s := start(t, 60, 12)
-	s.play("<Right*2><Down*2>b<Right*6><Down*2><Enter>in<Enter>") // box 2,2 to 8,4
-	s.play("<Left*8><Up*4>b<Right*14><Down*6><Enter><Enter>")     // container 0,0 to 14,6 around it
-	s.play("<Left*9><Up*3>e!<Enter>")                             // cursor 5,3, on the inner box
-	s.play("<Right*6>eout<Enter>")                                // cursor 11,3, on the container only
+	s.play("<Right*2><Down*2>b<Right*6><Down*2><Enter>in<Esc>") // box 2,2 to 8,4
+	s.play("<Left*8><Up*4>b<Right*14><Down*6><Enter><Esc>")     // container 0,0 to 14,6 around it
+	s.play("<Left*9><Up*3>e!<Esc>")                             // cursor 5,3, on the inner box
+	s.play("<Right*6>eout<Esc>")                                // cursor 11,3, on the container only
 	s.wantCanvas(`
 ┌─────────────┐
 │ out         │
@@ -934,17 +972,17 @@ func TestEditPicksTheBoxShowingUnderTheCursor(t *testing.T) {
 // corner. Here the boxes come first and the container is drawn around them.
 func TestContainerDrawnAroundBoxes(t *testing.T) {
 	s := start(t, 60, 14)
-	s.play("<Right*3><Down*2>b<Right*8><Down*2><Enter>web<Enter>") // 3,2 to 11,4
-	s.play("<Right*4><Up*2>b<Right*8><Down*2><Enter>api<Enter>")   // 15,2 to 23,4
-	s.play("<Left*8><Down*2>b<Right*8><Down*2><Enter>db<Enter>")   // 15,6 to 23,8
-	s.play("<Left*22><Up*8>b<Right*24><Down*9><Enter>")            // the container, 1,0 to 25,9
+	s.play("<Right*3><Down*2>b<Right*8><Down*2><Enter>web<Esc>") // 3,2 to 11,4
+	s.play("<Right*4><Up*2>b<Right*8><Down*2><Enter>api<Esc>")   // 15,2 to 23,4
+	s.play("<Left*8><Down*2>b<Right*8><Down*2><Enter>db<Esc>")   // 15,6 to 23,8
+	s.play("<Left*22><Up*8>b<Right*24><Down*9><Enter>")          // the container, 1,0 to 25,9
 
 	// Typing its label starts in the title position, not the centre.
 	s.wantMode(editor.TypeLabel)
 	s.wantCursor(3, 1)
 	s.play("vp")
 	s.wantCursor(5, 1)
-	s.play("c<Enter>")
+	s.play("c<Esc>")
 	s.wantCanvas(vpcPicture)
 	wantVPC(t, s)
 }
@@ -953,7 +991,7 @@ func TestContainerDrawnAroundBoxes(t *testing.T) {
 // label starts out centred and moves up when the first box goes in.
 func TestBoxesPutInsideALabelledBox(t *testing.T) {
 	s := start(t, 60, 14)
-	s.play("<Right>b<Right*24><Down*9><Enter>vpc<Enter>") // 1,0 to 25,9
+	s.play("<Right>b<Right*24><Down*9><Enter>vpc<Esc>") // 1,0 to 25,9
 	s.wantCanvas(`
  ┌───────────────────────┐
  │                       │
@@ -987,9 +1025,9 @@ func TestBoxesPutInsideALabelledBox(t *testing.T) {
 		t.Errorf("row 4 after cancelling the box inside = %q, want the label centred again", got)
 	}
 
-	s.play("<Left*8><Up*2>b<Right*8><Down*2><Enter>web<Enter>")  // 3,2 to 11,4
-	s.play("<Right*4><Up*2>b<Right*8><Down*2><Enter>api<Enter>") // 15,2 to 23,4
-	s.play("<Left*8><Down*2>b<Right*8><Down*2><Enter>db<Enter>") // 15,6 to 23,8
+	s.play("<Left*8><Up*2>b<Right*8><Down*2><Enter>web<Esc>")  // 3,2 to 11,4
+	s.play("<Right*4><Up*2>b<Right*8><Down*2><Enter>api<Esc>") // 15,2 to 23,4
+	s.play("<Left*8><Down*2>b<Right*8><Down*2><Enter>db<Esc>") // 15,6 to 23,8
 	s.wantCanvas(vpcPicture)
 	wantVPC(t, s)
 }
@@ -1034,10 +1072,10 @@ func wantVPC(t *testing.T, s *session) {
 	if got := s.Term.Screen().Row(1); got != " │ vpc prod              │" {
 		t.Errorf("title row while typing = %q", got)
 	}
-	// Esc puts the old title back; Enter keeps the new one.
-	s.play("<Esc>")
+	// Ctrl+C puts the old title back; Esc keeps the new one.
+	s.play("<C-c>")
 	s.wantCanvas(vpcPicture)
-	s.play("e-1<Enter>")
+	s.play("e-1<Esc>")
 	if got := s.Term.Screen().Row(1); got != " │ vpc-1                 │" {
 		t.Errorf("title row after editing = %q", got)
 	}
@@ -1055,12 +1093,12 @@ func wantVPC(t *testing.T, s *session) {
 //	ingest at 2,1   queue at 20,1   worker at 38,1   store at 56,1
 //	                                audit at 38,8
 //	                                archive at 38,15
-const pipeline = "<Right*2><Down>b<Right*11><Down*2><Enter>ingest<Enter>" +
-	"<Up>l<Right*6><Enter><Right><Up>b<Right*11><Down*2><Enter>queue<Enter>" +
-	"<Up>l<Right*6><Enter><Right><Up>b<Right*11><Down*2><Enter>worker<Enter>" +
-	"<Up>l<Right*6><Enter><Right><Up>b<Right*11><Down*2><Enter>store<Enter>" +
-	"<Left*24>l<Down*4><Enter><Left*5><Down>b<Right*11><Down*2><Enter>audit<Enter>" +
-	"<Left*6>l<Down*4><Enter><Left*5><Down>b<Right*11><Down*2><Enter>archive<Enter>" +
+const pipeline = "<Right*2><Down>b<Right*11><Down*2><Enter>ingest<Esc>" +
+	"<Up>l<Right*6><Enter><Right><Up>b<Right*11><Down*2><Enter>queue<Esc>" +
+	"<Up>l<Right*6><Enter><Right><Up>b<Right*11><Down*2><Enter>worker<Esc>" +
+	"<Up>l<Right*6><Enter><Right><Up>b<Right*11><Down*2><Enter>store<Esc>" +
+	"<Left*24>l<Down*4><Enter><Left*5><Down>b<Right*11><Down*2><Enter>audit<Esc>" +
+	"<Left*6>l<Down*4><Enter><Left*5><Down>b<Right*11><Down*2><Enter>archive<Esc>" +
 	"<Left*49><Up*17>"
 
 func (s *session) wantView(x, y int) {
@@ -1208,7 +1246,7 @@ func TestBoxWithCornersAScreenApart(t *testing.T) {
 	}
 
 	// With the label done the view is back with the cursor.
-	s.play("<Enter>")
+	s.play("<Esc>")
 	s.wantView(28, 13)
 	s.wantCursor(35, 8)
 	s.wantCanvas(farCorner)
@@ -1226,7 +1264,7 @@ func TestBoxWithCornersAScreenApart(t *testing.T) {
 	// Marking the corners the other way round, from bottom right to top
 	// left, gives the same box.
 	s = start(t, 40, 12)
-	s.play("<Right*63><Down*21>b<Left*60><Up*20><Enter><Enter>")
+	s.play("<Right*63><Down*21>b<Left*60><Up*20><Enter><Esc>")
 	if got := s.Editor.Doc().Shapes()[0].(*diagram.Box).Rect; got != box.Rect {
 		t.Errorf("box marked from the far corner = %+v, want %+v", got, box.Rect)
 	}
@@ -1235,7 +1273,7 @@ func TestBoxWithCornersAScreenApart(t *testing.T) {
 // Shrinking the terminal to almost nothing keeps the cursor on screen at
 // every size, and growing it again brings back exactly what was there.
 func TestShrinkToTinyAndBack(t *testing.T) {
-	s := start(t, 40, 12).play("<Right*3><Down>b<Right*20><Down*6><Enter>svc<Enter>") // cursor 23,7
+	s := start(t, 40, 12).play("<Right*3><Down>b<Right*20><Down*6><Enter>svc<Esc>") // cursor 23,7
 	before := s.Screen()
 
 	sizes := []struct {
@@ -1294,7 +1332,7 @@ func TestShrinkToTinyAndBack(t *testing.T) {
 
 	// Keys that do not scroll the small window do not lose the place
 	// either: a step that stays in view, a key that does nothing.
-	s = start(t, 40, 12).play("<Right*3><Down>b<Right*20><Down*6><Enter>svc<Enter>")
+	s = start(t, 40, 12).play("<Right*3><Down>b<Right*20><Down*6><Enter>svc<Esc>")
 	s.play("<Resize 12x4><Left><Esc>x")
 	s.wantView(16, 6)
 	s.play("<Resize 40x12>")
@@ -1314,19 +1352,25 @@ func TestShrinkToTinyAndBack(t *testing.T) {
 // the longer reminders, then all but the way out, then the position, and
 // the mode last.
 func TestStatusLineCutsDownSensibly(t *testing.T) {
-	box := "<Right*3><Down>b<Right*20><Down*6><Enter>svc<Enter>" // leaves the cursor at 23,7
+	box := "<Right*3><Down>b<Right*20><Down*6><Enter>svc<Esc>" // leaves the cursor at 23,7
 	tests := []struct {
 		name, script string
 		widths       []int
 		want         []string
 	}{
-		{"normal", box, []int{80, 72, 71, 53, 52, 45, 44, 31, 30, 22, 21, 13, 12, 11, 10, 7, 6, 3, 1}, []string{
-			" NORMAL  23,7 │ b box  l line  t text  e edit  q quit  Shift+arrows jump",
-			" NORMAL  23,7 │ b box  l line  t text  e edit  q quit  Shift+arrows jump",
+		{"normal", box, []int{100, 99, 98, 71, 70, 63, 62, 53, 52, 45, 44, 35, 34, 31, 30, 22, 21, 13, 12, 11, 10, 7, 6, 3, 1}, []string{
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  q quit  Shift+arrows jump",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  q quit  Shift+arrows jump",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  q quit",
 			" NORMAL  23,7 │ b box  l line  t text  e edit  q quit",
 			" NORMAL  23,7 │ b box  l line  t text  e edit  q quit",
 			" NORMAL  23,7 │ b box  l line  t text  q quit",
 			" NORMAL  23,7 │ b box  l line  t text  q quit",
+			" NORMAL  23,7 │ b l t e s v  q quit",
+			" NORMAL  23,7 │ b l t e s v  q quit",
 			" NORMAL  23,7 │ b l t e  q quit",
 			" NORMAL  23,7 │ b l t e  q quit",
 			" NORMAL  23,7 │ q quit",
@@ -1363,10 +1407,16 @@ func TestStatusLineCutsDownSensibly(t *testing.T) {
 			" LINE  26,7",
 			" LINE",
 		}},
-		{"typing", box + "<Down*3>tab", []int{80, 40, 30, 12}, []string{
-			" TEXT  25,10 │ Enter done  Esc cancel  Alt+Enter new line",
-			" TEXT  25,10 │ Enter done  Esc cancel",
-			" TEXT  25,10 │ Enter  Esc",
+		{"typing", box + "<Down*3>tab", []int{80, 79, 78, 54, 53, 39, 38, 23, 22, 12}, []string{
+			" TEXT  25,10 │ Esc done  Enter new line  Ctrl+C cancel  arrows move in the text",
+			" TEXT  25,10 │ Esc done  Enter new line  Ctrl+C cancel  arrows move in the text",
+			" TEXT  25,10 │ Esc done  Enter new line  Ctrl+C cancel",
+			" TEXT  25,10 │ Esc done  Enter new line  Ctrl+C cancel",
+			" TEXT  25,10 │ Esc done  Enter new line",
+			" TEXT  25,10 │ Esc done  Enter new line",
+			" TEXT  25,10 │ Esc done",
+			" TEXT  25,10 │ Esc done",
+			" TEXT  25,10",
 			" TEXT  25,10",
 		}},
 		{"the quit question", box + "q", []int{80, 69, 68, 52, 51, 46, 45, 39, 38, 32, 31, 25, 24, 15, 14, 8, 7, 4}, []string{
@@ -1423,7 +1473,7 @@ func TestStatusLineCutsDownSensibly(t *testing.T) {
 // With two rows there is one of canvas and the status line; with one row
 // the canvas gets it, so the cursor can still be seen.
 func TestStatusLineGivesWayToTheCanvas(t *testing.T) {
-	s := start(t, 30, 2).play("thi<Enter><Right>")
+	s := start(t, 30, 2).play("thi<Esc><Right>")
 	if got, want := s.Screen(), "hi\n NORMAL  1,0 │ b l t e  q quit\n"; got != want {
 		t.Errorf("at 30x2 the screen is %q, want %q", got, want)
 	}

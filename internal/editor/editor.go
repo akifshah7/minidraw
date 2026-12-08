@@ -28,10 +28,18 @@ const (
 	TypeLabel
 	// ConfirmQuit is asking whether to throw the drawing away.
 	ConfirmQuit
+	// MarkArea has one corner of an area marked and waits for the other;
+	// the shapes inside it join the selection.
+	MarkArea
+	// Move is moving the selection with the arrow keys.
+	Move
+	// Resize is moving a corner of the selected boxes, or an end or corner
+	// of the selected line, with the arrow keys.
+	Resize
 )
 
 func (m Mode) String() string {
-	return [...]string{"NORMAL", "BOX", "LINE", "TEXT", "LABEL", "QUIT"}[m]
+	return [...]string{"NORMAL", "BOX", "LINE", "TEXT", "LABEL", "QUIT", "AREA", "MOVE", "RESIZE"}[m]
 }
 
 // hints are the reminders shown in the status line for each mode, from the
@@ -40,9 +48,12 @@ func (m Mode) String() string {
 // of the mode stays to the end.
 var hints = [...][]string{
 	Normal: {
-		"b box  l line  t text  e edit  q quit  Shift+arrows jump",
+		"b box  l line  t text  e edit  s select  v area  p paste  q quit  Shift+arrows jump",
+		"b box  l line  t text  e edit  s select  v area  q quit",
+		"b box  l line  t text  e edit  s select  q quit",
 		"b box  l line  t text  e edit  q quit",
 		"b box  l line  t text  q quit",
+		"b l t e s v  q quit",
 		"b l t e  q quit",
 		"q quit",
 	},
@@ -57,22 +68,59 @@ var hints = [...][]string{
 		"Enter place  Esc cancel",
 		"Enter  Esc",
 	},
-	TypeText: {
-		"Enter done  Esc cancel  Alt+Enter new line",
-		"Enter done  Esc cancel",
-		"Enter  Esc",
-	},
-	TypeLabel: {
-		"Enter done  Esc cancel  Alt+Enter new line",
-		"Enter done  Esc cancel",
-		"Enter  Esc",
-	},
+	TypeText:  typingHints,
+	TypeLabel: typingHints,
 	ConfirmQuit: {
 		"Nothing is saved. Quit anyway?  y quit  other keys stay",
 		"Nothing is saved. Quit anyway?  y quit",
 		"Not saved. Quit?  y quit",
 		"Quit? y",
 	},
+	MarkArea: {
+		"Enter select what is inside  Esc cancel  arrows move the other corner",
+		"Enter select what is inside  Esc cancel",
+		"Enter select  Esc cancel",
+		"Enter  Esc",
+	},
+	Move: {
+		"Enter done  Esc put back  arrows move the selection",
+		"Enter done  Esc put back",
+		"Enter  Esc",
+	},
+	Resize: {
+		"Enter done  Esc put back  Tab next corner  arrows move the corner",
+		"Enter done  Esc put back  Tab next corner",
+		"Enter done  Esc put back",
+		"Enter  Esc",
+	},
+}
+
+var typingHints = []string{
+	"Esc done  Enter new line  Ctrl+C cancel  arrows move in the text",
+	"Esc done  Enter new line  Ctrl+C cancel",
+	"Esc done  Enter new line",
+	"Esc done",
+}
+
+// selectionHints replace the Normal reminders while something is selected.
+var selectionHints = []string{
+	"m move  r resize  d delete  c copy  x cut  + duplicate  1-5 style  a add/remove  v add area  Esc deselect",
+	"m move  r resize  d delete  c copy  x cut  + dup  1-5 style  a add  v area  Esc deselect",
+	"m move  r resize  d delete  c copy  x cut  + dup  1-5 style  a add",
+	"m move  r resize  d del  c copy  x cut  + dup  1-5 style",
+	"m move  r resize  d del  c copy  + dup  1-5 style",
+	"m move  r resize  d delete",
+	"m r d c x + 1-5 a v  Esc",
+	"Esc deselect",
+}
+
+// lineResizeHints replace the Resize reminders when it is a line that is
+// being changed.
+var lineResizeHints = []string{
+	"Enter done  Esc put back  Tab next point  arrows move the end or corner",
+	"Enter done  Esc put back  Tab next point",
+	"Enter done  Esc put back",
+	"Enter  Esc",
 }
 
 const (
@@ -85,8 +133,15 @@ const (
 	marginX = 4
 	marginY = 2
 
-	// tagActive marks the shape being placed or typed into.
+	// tagActive marks the shapes being worked on: the one being placed or
+	// typed into, and the selection.
 	tagActive diagram.Tag = 1
+
+	// areaFrame outlines the area being marked, where the canvas is blank.
+	areaFrame = '·'
+	// selectionMark is put on selected shapes, so that the selection can be
+	// seen without colour and in a screen read back as text.
+	selectionMark = '◆'
 
 	outsideCanvas = '░'
 )
@@ -111,25 +166,23 @@ type Editor struct {
 	downFirst bool
 	typing    typing
 
+	// sel holds the IDs of the selected shapes.
+	sel map[diagram.ID]bool
+	// pickedAt is the cell where s made the selection what it is now;
+	// pressing s there again steps to the next shape under the cursor.
+	pickedAt diagram.Point
+	grab     grab
+	// clip is the clipboard: copies of the shapes last copied or cut, which
+	// are in no document.
+	clip []diagram.Shape
+
 	msg  string // shown in the status line until the next key
 	quit bool
 }
 
-// typing is the state of TypeText and TypeLabel. Typed characters go
-// straight into the shape, so it is drawn as it will look; orig is what to
-// put back if the typing is cancelled.
-type typing struct {
-	box  *diagram.Box
-	text *diagram.Text
-	// fresh means text is new and joins the document only when typing ends.
-	fresh bool
-	orig  string
-	buf   []rune
-}
-
 // New returns an editor for doc on a screen of w columns by h rows.
 func New(doc *diagram.Document, w, h int) *Editor {
-	e := &Editor{doc: doc}
+	e := &Editor{doc: doc, sel: map[diagram.ID]bool{}, pickedAt: nowhere}
 	e.Resize(w, h)
 	return e
 }
@@ -168,6 +221,12 @@ func (e *Editor) HandleKey(k input.Key) {
 		e.placeKey(k)
 	case TypeText, TypeLabel:
 		e.typeKey(k)
+	case MarkArea:
+		e.areaKey(k)
+	case Move:
+		e.moveKey(k)
+	case Resize:
+		e.resizeKey(k)
 	case ConfirmQuit:
 		if k.Is('y', 0) || k.Is('Y', 0) || isInterrupt(k) {
 			e.quit = true
@@ -192,14 +251,40 @@ func (e *Editor) normalKey(k input.Key) {
 	switch {
 	case e.move(k):
 	case k.Is('b', 0):
+		e.deselect()
 		e.anchor, e.mode = e.cursor, PlaceBox
 	case k.Is('l', 0):
+		e.deselect()
 		e.anchor, e.downFirst, e.mode = e.cursor, false, PlaceLine
 	case k.Is('t', 0):
-		e.typing = typing{text: &diagram.Text{At: e.cursor}, fresh: true}
-		e.mode = TypeText
+		e.deselect()
+		e.startTyping(typing{text: &diagram.Text{At: e.cursor}, fresh: true}, TypeText)
 	case k.Is('e', 0), isEnter(k):
 		e.editUnderCursor()
+	case k.Is('s', 0):
+		e.selectUnderCursor()
+	case k.Is('a', 0):
+		e.addUnderCursor()
+	case k.Is('v', 0):
+		e.anchor, e.mode = e.cursor, MarkArea
+	case k.Is('m', 0):
+		e.startMove()
+	case k.Is('r', 0):
+		e.startResize()
+	case k.Is('d', 0), k.Code == input.Delete:
+		e.deleteSelection()
+	case k.Is('c', 0):
+		e.copySelection()
+	case k.Is('x', 0):
+		e.cutSelection()
+	case k.Is('p', 0):
+		e.paste()
+	case k.Is('+', 0):
+		e.duplicate()
+	case k.Code == input.Rune && k.Mod == 0 && k.Rune >= '1' && int(k.Rune-'1') < len(styleKeys):
+		e.setStyle(styleKeys[k.Rune-'1'])
+	case k.Code == input.Esc:
+		e.deselect()
 	case k.Is('q', 0), isInterrupt(k):
 		if len(e.doc.Shapes()) == 0 {
 			e.quit = true
@@ -211,9 +296,9 @@ func (e *Editor) normalKey(k input.Key) {
 	}
 }
 
-// move handles the arrow keys and reports whether k was one.
-func (e *Editor) move(k input.Key) bool {
-	var dx, dy int
+// arrow reports whether k is an arrow key and how far it moves things: one
+// cell, or a jump with a modifier held.
+func arrow(k input.Key) (dx, dy int, ok bool) {
 	switch k.Code {
 	case input.Left:
 		dx = -1
@@ -224,15 +309,27 @@ func (e *Editor) move(k input.Key) bool {
 	case input.Down:
 		dy = 1
 	default:
-		return false
+		return 0, 0, false
 	}
 	if k.Mod != 0 {
 		dx, dy = dx*jumpX, dy*jumpY
 	}
+	return dx, dy, true
+}
+
+// move handles the arrow keys and reports whether k was one.
+func (e *Editor) move(k input.Key) bool {
+	dx, dy, ok := arrow(k)
+	if ok {
+		e.cursor = e.onCanvas(diagram.Point{X: e.cursor.X + dx, Y: e.cursor.Y + dy})
+	}
+	return ok
+}
+
+// onCanvas returns the canvas cell nearest to p.
+func (e *Editor) onCanvas(p diagram.Point) diagram.Point {
 	b := e.doc.Bounds()
-	e.cursor.X = min(max(e.cursor.X+dx, 0), b.W-1)
-	e.cursor.Y = min(max(e.cursor.Y+dy, 0), b.H-1)
-	return true
+	return diagram.Point{X: min(max(p.X, 0), b.W-1), Y: min(max(p.Y, 0), b.H-1)}
 }
 
 func (e *Editor) placeKey(k input.Key) {
@@ -263,8 +360,7 @@ func (e *Editor) placeBox() {
 	}
 	// Lines that stop just short of the new box now reach it.
 	e.doc.SnapLines()
-	e.typing = typing{box: b}
-	e.mode = TypeLabel
+	e.startTyping(typing{box: b}, TypeLabel)
 }
 
 func (e *Editor) placeLine() {
@@ -296,112 +392,6 @@ func (e *Editor) linePath() []diagram.Point {
 	return diagram.SnapEnds(pts, e.doc.Boxes())
 }
 
-// editUnderCursor starts typing into the text or box under the cursor. A
-// text inside a box is picked ahead of the box, and of boxes that overlap,
-// the one showing on top.
-func (e *Editor) editUnderCursor() {
-	isText := func(s diagram.Shape) bool { _, ok := s.(*diagram.Text); return ok }
-	if t, ok := e.doc.TopAt(e.cursor, isText).(*diagram.Text); ok {
-		e.typing = typing{text: t, orig: t.Content, buf: []rune(t.Content)}
-		e.mode = TypeText
-	} else if b := e.doc.BoxAt(e.cursor); b != nil {
-		e.typing = typing{box: b, orig: b.Label, buf: []rune(b.Label)}
-		e.mode = TypeLabel
-	} else {
-		e.msg = "Nothing to edit here: put the cursor on a box or a text"
-	}
-}
-
-func (e *Editor) typeKey(k input.Key) {
-	t := &e.typing
-	switch {
-	case k.Code == input.Esc, isInterrupt(k):
-		t.buf = []rune(t.orig)
-		e.showTyping()
-		e.typing, e.mode = typing{}, Normal
-	case isEnter(k):
-		e.finishTyping()
-	case k.Code == input.Enter && k.Mod == input.Alt, k.Is('j', input.Ctrl):
-		e.typeString("\n")
-	case k.Code == input.Backspace:
-		if len(t.buf) > 0 {
-			t.buf = t.buf[:len(t.buf)-1]
-			e.showTyping()
-		}
-	case k.Code == input.Rune && k.Mod == 0:
-		e.typeString(string(k.Rune))
-	case k.Code == input.Paste:
-		e.typeString(pasted(k.Text))
-	}
-}
-
-// typeString adds s at the end of what is being typed, leaving out
-// characters a cell cannot hold and stopping where a text would leave the
-// canvas.
-func (e *Editor) typeString(s string) {
-	t := &e.typing
-	skipped := 0
-	for _, r := range s {
-		if r != '\n' && !diagram.CellRune(r) {
-			skipped++
-			continue
-		}
-		if t.text != nil {
-			next := string(t.buf) + string(r)
-			if e.doc.CheckText(t.text.At, next) != nil {
-				e.msg = "No room: the text would run off the canvas"
-				break
-			}
-		}
-		t.buf = append(t.buf, r)
-	}
-	if skipped > 0 && e.msg == "" {
-		e.msg = fmt.Sprintf("Left out %d character(s) that cannot go in one cell", skipped)
-	}
-	e.showTyping()
-}
-
-// showTyping copies what has been typed into the shape so it is drawn.
-func (e *Editor) showTyping() {
-	if t := &e.typing; t.box != nil {
-		t.box.Label = string(t.buf)
-	} else {
-		t.text.Content = string(t.buf)
-	}
-}
-
-func (e *Editor) finishTyping() {
-	t := e.typing
-	content := strings.TrimRight(string(t.buf), "\n")
-	if strings.TrimSpace(content) == "" {
-		content = ""
-	}
-	switch {
-	case t.box != nil:
-		t.box.Label = content
-	case content == "":
-		// A text with nothing visible in it would be an object nobody can
-		// find again, so it does not get to exist.
-		if !t.fresh && e.doc.Remove(t.text.ID()) {
-			e.msg = "Text removed"
-		}
-	case t.fresh:
-		if _, err := e.doc.AddText(t.text.At, content); err != nil {
-			e.msg = sentence(err)
-		}
-	default:
-		t.text.Content = content
-	}
-	e.typing, e.mode = typing{}, Normal
-}
-
-// pasted prepares pasted text for typing: line ends become new lines and
-// tabs become spaces.
-func pasted(s string) string {
-	s = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\t", "    ").Replace(s)
-	return strings.TrimRight(s, "\n")
-}
-
 // sentence turns an error into a status line message.
 func sentence(err error) string {
 	rs := []rune(err.Error())
@@ -411,16 +401,14 @@ func sentence(err error) string {
 	return string(rs)
 }
 
-// caret is the canvas cell the terminal cursor is shown on: where typing
-// continues, or else the cursor.
+// caret is the canvas cell the terminal cursor is shown on: where the next
+// character typed will go, or else the cursor.
 func (e *Editor) caret() diagram.Point {
 	switch e.mode {
 	case TypeText:
-		c := e.typing.text.Caret()
-		c.X = min(c.X, e.doc.Bounds().Right())
-		return c
+		return e.textCaret()
 	case TypeLabel:
-		return e.typing.box.LabelCaret(e.doc.IsContainer(e.typing.box))
+		return e.labelLayout().Cell(e.typing.pos)
 	}
 	return e.cursor
 }
@@ -480,16 +468,30 @@ func (e *Editor) Frame() *term.Screen {
 
 func (e *Editor) drawCanvas(s *term.Screen, vw, vh int) {
 	shapes, active := e.shapesToDraw()
+	selected := e.shownSelected()
 	r := diagram.NewRaster(diagram.Rect{X: e.view.X, Y: e.view.Y, W: vw, H: vh})
+	if e.mode == TypeLabel {
+		r.ScrollLabel(e.typing.box, e.typing.top)
+	}
 	r.Draw(shapes, func(sh diagram.Shape) diagram.Tag {
-		if active != nil && sh == active {
+		if selected[sh.ID()] || (active != nil && sh == active) {
 			return tagActive
 		}
 		return 0
 	})
+	for _, sh := range shapes {
+		if selected[sh.ID()] {
+			for _, p := range e.selectionMarks(sh) {
+				r.Mark(p, selectionMark, tagActive)
+			}
+		}
+	}
 	if (e.mode == PlaceBox || e.mode == PlaceLine) && e.anchor == e.cursor {
 		// Nothing to preview yet, so show where the shape starts.
 		r.Mark(e.anchor, '+', tagActive)
+	}
+	if e.mode == MarkArea {
+		e.drawAreaFrame(r)
 	}
 
 	bounds := e.doc.Bounds()
@@ -557,6 +559,39 @@ func (e *Editor) shapesWithBox(box *diagram.Box) ([]diagram.Shape, diagram.Shape
 	return append(shapes, box), box
 }
 
+// statusDetail is what the status line shows after the position: the size
+// of what is being placed, marked or resized, how far the selection has
+// moved, or how many shapes are selected.
+func (e *Editor) statusDetail() string {
+	switch e.mode {
+	case PlaceBox, MarkArea:
+		r := diagram.RectFromCorners(e.anchor, e.cursor)
+		return fmt.Sprintf("  %dx%d", r.W, r.H)
+	case Move:
+		return fmt.Sprintf("  %+d,%+d", e.grab.dx, e.grab.dy)
+	case Resize:
+		if b := e.grab.lead; b != nil {
+			return fmt.Sprintf("  %dx%d", b.Rect.W, b.Rect.H)
+		}
+	case Normal:
+		if n := len(e.sel); n > 0 {
+			return fmt.Sprintf("  %d selected", n)
+		}
+	}
+	return ""
+}
+
+// hints returns the reminders for the status line, fullest wording first.
+func (e *Editor) hints() []string {
+	switch {
+	case e.mode == Normal && len(e.sel) > 0:
+		return selectionHints
+	case e.mode == Resize && e.grab.line != nil:
+		return lineResizeHints
+	}
+	return hints[e.mode]
+}
+
 // status is the text of the status line, as wide as the screen: the mode,
 // the position, then a message or a reminder of the keys. When it does not
 // all fit, the reminder is shortened first, then dropped, then the position
@@ -567,10 +602,7 @@ func (e *Editor) status() string {
 	c := e.caret()
 	mode := " " + e.mode.String()
 	where := fmt.Sprintf("%s  %d,%d", mode, c.X, c.Y)
-	if e.mode == PlaceBox {
-		r := diagram.RectFromCorners(e.anchor, e.cursor)
-		where += fmt.Sprintf("  %dx%d", r.W, r.H)
-	}
+	where += e.statusDetail()
 	const bar = " │ "
 
 	var tries []string
@@ -586,7 +618,7 @@ func (e *Editor) status() string {
 			tries = append(tries, mode+bar+question, " "+question)
 		}
 	default:
-		for _, h := range hints[e.mode] {
+		for _, h := range e.hints() {
 			tries = append(tries, where+bar+h)
 		}
 		tight := strings.Join(strings.Fields(where), " ")

@@ -43,15 +43,7 @@ func covers(s Shape, nth int, boxes []*Box) []*Box {
 
 // IsContainer reports whether b has another of the boxes wholly inside it.
 // Such a box shows its label as a title in its top left corner.
-func IsContainer(b *Box, boxes []*Box) bool {
-	in := b.Interior()
-	for _, o := range boxes {
-		if in.ContainsRect(o.Rect) {
-			return true
-		}
-	}
-	return false
-}
+func IsContainer(b *Box, boxes []*Box) bool { return TitleRows(b, boxes) > 0 }
 
 // boxAbove reports whether box b, the bth box in drawing order, hides box x,
 // the xth.

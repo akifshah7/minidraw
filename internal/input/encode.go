@@ -13,8 +13,8 @@ func Encode(k Key) []byte {
 		return b
 	}
 	switch k.Code {
-	case Up, Down, Left, Right:
-		final := map[Code]byte{Up: 'A', Down: 'B', Right: 'C', Left: 'D'}[k.Code]
+	case Up, Down, Left, Right, Home, End:
+		final := map[Code]byte{Up: 'A', Down: 'B', Right: 'C', Left: 'D', Home: 'H', End: 'F'}[k.Code]
 		if k.Mod == 0 {
 			return []byte{esc, '[', final}
 		}
@@ -29,6 +29,11 @@ func Encode(k Key) []byte {
 			return nil
 		}
 		return []byte{esc}
+	case Delete:
+		if k.Mod != 0 {
+			return nil
+		}
+		return []byte("\x1b[3~")
 	}
 
 	// The remaining keys are single bytes or characters. Shift is already

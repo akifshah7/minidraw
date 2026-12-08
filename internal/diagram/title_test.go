@@ -17,22 +17,26 @@ func TestTitleLayout(t *testing.T) {
 		{"lines one under the other", 12, 5, "vpc\nprod", []PlacedText{{Point{2, 1}, "vpc"}, {Point{2, 2}, "prod"}}, Point{6, 2}},
 		{"just fits with the margin", 7, 3, "abcd", []PlacedText{{Point{2, 1}, "abcd"}}, Point{5, 1}},
 		{"needs the margin cell", 7, 3, "abcde", []PlacedText{{Point{1, 1}, "abcde"}}, Point{5, 1}},
-		{"too wide is cut with an ellipsis", 7, 3, "abcdefgh", []PlacedText{{Point{1, 1}, "abcd…"}}, Point{5, 1}},
-		{"one long line takes the margin from all", 7, 4, "abcdef\nx", []PlacedText{{Point{1, 1}, "abcd…"}, {Point{1, 2}, "x"}}, Point{2, 2}},
-		{"too many lines shows the first ones", 8, 4, "a\nb\nc", []PlacedText{{Point{2, 1}, "a"}, {Point{2, 2}, "b"}}, Point{3, 2}},
+		{"too wide wraps", 7, 4, "abcdefgh", []PlacedText{{Point{2, 1}, "abcd"}, {Point{2, 2}, "efgh"}}, Point{5, 2}},
+		{"too wide for the rows is cut with an ellipsis", 7, 3, "abcdefgh", []PlacedText{{Point{2, 1}, "abc…"}}, Point{5, 1}},
+		{"wraps at a space", 9, 4, "vpc prod", []PlacedText{{Point{2, 1}, "vpc"}, {Point{2, 2}, "prod"}}, Point{6, 2}},
+		{"margin cell saves a row for all", 7, 4, "abcde\nx", []PlacedText{{Point{1, 1}, "abcde"}, {Point{1, 2}, "x"}}, Point{2, 2}},
+		{"too many lines shows the first ones", 8, 4, "a\nb\nc", []PlacedText{{Point{2, 1}, "a"}, {Point{2, 2}, "b…"}}, Point{3, 2}},
 		{"new line started", 8, 5, "ab\n", []PlacedText{{Point{2, 1}, "ab"}, {Point{2, 2}, ""}}, Point{2, 2}},
-		{"no label", 8, 5, "", nil, Point{2, 1}},
-		{"one cell of interior", 3, 4, "long", []PlacedText{{Point{1, 1}, "…"}}, Point{1, 1}},
-		{"one cell of interior, no label", 3, 4, "", nil, Point{1, 1}},
-		{"no interior", 2, 4, "x", nil, Point{0, 0}},
+		{"no label", 8, 5, "", []PlacedText{{Point{2, 1}, ""}}, Point{2, 1}},
+		{"one cell of interior", 3, 4, "long", []PlacedText{{Point{1, 1}, "l"}, {Point{1, 2}, "…"}}, Point{1, 2}},
+		{"one cell of interior, no label", 3, 4, "", []PlacedText{{Point{1, 1}, ""}}, Point{1, 1}},
+		{"no interior", 2, 4, "x", []PlacedText{}, Point{0, 0}},
 	}
 	for _, tt := range tests {
 		b := &Box{Rect: Rect{0, 0, tt.w, tt.h}, Label: tt.label}
-		if got := b.LabelLayout(true); !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("%s: LabelLayout(true) = %v, want %v", tt.name, got, tt.want)
+		// As many rows as the box has, as when the boxes inside are low down.
+		layout := b.LabelLayout(tt.h, 0)
+		if got := layout.Placed(); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: placed %v, want %v", tt.name, got, tt.want)
 		}
-		if got := b.LabelCaret(true); got != tt.caret {
-			t.Errorf("%s: LabelCaret(true) = %v, want %v", tt.name, got, tt.caret)
+		if got := layout.Cell(len([]rune(tt.label))); got != tt.caret {
+			t.Errorf("%s: cell after the last character = %v, want %v", tt.name, got, tt.caret)
 		}
 		if b.Label != tt.label {
 			t.Errorf("%s: layout changed the label to %q", tt.name, b.Label)
@@ -143,15 +147,27 @@ func TestContainerTitles(t *testing.T) {
 │ └─────┘ │
 └─────────┘
 `},
-		{"two-line title over a box's own label", 11, 5, func(d *Document) {
+		{"title keeps to the rows above the boxes inside", 11, 5, func(d *Document) {
 			mustBox(t, d, 0, 0, 11, 5, "vpc\nprod")
 			mustBox(t, d, 2, 1, 7, 3, "abcde")
 		}, `
 ┌─────────┐
-│ vpc───┐ │
-│ prodde│ │
+│ vpc…──┐ │
+│ │abcde│ │
 │ └─────┘ │
 └─────────┘
+`},
+		{"title wraps where the boxes inside leave it rows", 13, 7, func(d *Document) {
+			mustBox(t, d, 0, 0, 13, 7, "vpc for prod and test")
+			mustBox(t, d, 2, 3, 7, 3, "a")
+		}, `
+┌───────────┐
+│ vpc for   │
+│ prod and… │
+│ ┌─────┐   │
+│ │  a  │   │
+│ └─────┘   │
+└───────────┘
 `},
 		{"box overlapping but not inside leaves the label centred and covers it", 16, 5, func(d *Document) {
 			mustBox(t, d, 0, 0, 13, 5, "vpc")

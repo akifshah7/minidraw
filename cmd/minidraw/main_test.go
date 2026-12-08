@@ -51,8 +51,41 @@ func runProgram(t *testing.T, args ...string) (stdout, stderr string, code int) 
 }
 
 func TestPlayPrintsTheScreen(t *testing.T) {
-	stdout, stderr, code := runProgram(t, "-size", "30x6", "-play", "b<Right*5><Down*2><Enter>hi<Enter>l<S-Right><Enter>")
+	stdout, stderr, code := runProgram(t, "-size", "30x6", "-play", "b<Right*5><Down*2><Enter>hi<Esc>l<S-Right><Enter>")
 	want := "┌────┐\n│ hi │\n└────┴────────\n\n\n NORMAL  13,2 │ q quit\n"
+	if stdout != want || stderr != "" || code != 0 {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)
+	}
+
+	// A box picked up and moved: the selection shows in the text as well.
+	stdout, stderr, code = runProgram(t, "-size", "44x7", "-play", "b<Right*5><Down*2><Enter>hi<Esc>m<Right*3><Down>")
+	want = "\n   ┌─◆──┐\n   ◆ hi ◆\n   └─◆──┘\n\n\n MOVE  8,3  +3,+1 │ Enter done  Esc put back\n"
+	if stdout != want || stderr != "" || code != 0 {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)
+	}
+
+	// A box of each style, the heavy one selected: its marks leave its style
+	// in view.
+	script := "<Right*2><Down>"
+	for i, name := range []string{"single", "double", "rounded", "heavy", "dashed"} {
+		if i > 0 {
+			script += "<Up*4><Right*3>"
+		}
+		script += "b<Right*10><Down*4><Enter>" + name + "<Esc>" + string(rune('1'+i))
+	}
+	stdout, stderr, code = runProgram(t, "-size", "80x9", "-play", script+"<Esc><Left*17><Up>s")
+	want = strings.Join([]string{
+		"",
+		"  ┌─────────┐  ╔═════════╗  ╭─────────╮  ┏━━━━◆━━━━┓  ┌┄┄┄┄┄┄┄┄┄┐",
+		"  │         │  ║         ║  │         │  ┃         ┃  ┆         ┆",
+		"  │ single  │  ║ double  ║  │ rounded │  ◆  heavy  ◆  ┆ dashed  ┆",
+		"  │         │  ║         ║  │         │  ┃         ┃  ┆         ┆",
+		"  └─────────┘  ╚═════════╝  ╰─────────╯  ┗━━━━◆━━━━┛  └┄┄┄┄┄┄┄┄┄┘",
+		"",
+		"",
+		" NORMAL  47,4  1 selected │ m move  r resize  d del  c copy  + dup  1-5 style",
+		"",
+	}, "\n")
 	if stdout != want || stderr != "" || code != 0 {
 		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)
 	}
@@ -73,7 +106,7 @@ func TestPlayPrintsTheScreen(t *testing.T) {
 
 // -cursor marks the cell the cursor is on, which plain text cannot show.
 func TestPlayCanMarkTheCursor(t *testing.T) {
-	stdout, stderr, code := runProgram(t, "-size", "30x4", "-cursor", "-play", "thi<Enter><Right*4><Down>")
+	stdout, stderr, code := runProgram(t, "-size", "30x4", "-cursor", "-play", "thi<Esc><Right*4><Down>")
 	want := "hi\n    █\n\n NORMAL  4,1 │ b l t e  q quit\n"
 	if stdout != want || stderr != "" || code != 0 {
 		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)

@@ -4,9 +4,80 @@ What changed, newest first. [FEATURES.md](FEATURES.md) has the whole plan.
 
 ## Unreleased
 
-First working editor: a canvas to draw on. Nothing can be saved or exported yet.
+Nothing can be saved or exported yet.
 
-### Added
+### Selecting, changing and styling shapes; editing labels
+
+What is drawn can now be selected, moved, resized, deleted, copied and given
+a border style, and a label can be changed after it is drawn and wraps to fit
+its box.
+
+#### Added
+
+- Selecting: `s` selects the shape under the cursor, `a` adds one or takes it
+  out, `v` marks an area and adds every shape wholly inside it, `Esc` lets go.
+  Selected shapes are highlighted and carry `◆` marks (in the middle of each
+  side of a box and each part of a line, and either side of a text), which
+  show in a plain text screen and leave the box's style in view. The status
+  line counts them.
+- Where shapes overlap, `s` picks the one showing in the cell (a text, then
+  the box if the cursor is on its border, then a line, then the box the
+  cursor is inside) and steps to the ones underneath when pressed again.
+- `m` moves the selection with the arrow keys. It stops at the canvas edge as
+  one, and `Esc` puts it back.
+- `r` resizes: the arrow keys move a corner of the selected box, or an end or
+  corner of the selected line with the rest of the line following; `Tab` takes
+  the next corner or point, `Esc` puts everything back. Several selected boxes
+  change by the same amount.
+- `d` or the Delete key deletes the selection.
+- `c` copies the selection, `x` cuts it, `p` pastes with the top left corner
+  at the cursor, and `+` duplicates the selection a step down and right. What
+  is pasted or duplicated is selected, ready to be moved. Shapes keep their
+  places relative to each other, so a line copied with the boxes it joins
+  joins the copies.
+- A paste that would land exactly on a shape just like it steps aside, so
+  pasting twice in one place gives a row of copies, not a pile. Pasting with
+  nothing copied only says so.
+- `m`, `r`, `c`, `+` and the style keys take the shape under the cursor when
+  nothing is selected. `x` and `d` never do.
+- Box styles: `1` to `5` give the selected boxes a single, double, rounded,
+  heavy or dashed border. The style stays with the box when it is moved,
+  resized, duplicated, copied or cut and pasted, and lines join every style.
+- A caret in texts and labels: the arrow keys, `Home` and `End` (or Ctrl+A
+  and Ctrl+E) move it, characters and pasted text go in where it is, and
+  `Backspace` and `Delete` take characters out there. `e` opens a label or
+  text with the caret at its end.
+- Labels wrap: a label too long for one row is broken at the spaces to fit
+  its box, every row centred, and broken again when the box is resized. A
+  word wider than the box is broken where the row is full.
+- A label with more rows than its box has room for is cut, never drawn over
+  the border: the rows that fit show and the last ends in `…`. The status
+  line says which part is cut while the label is typed, while the box is
+  resized, and when the box is selected. The label is kept whole, so a larger
+  box shows all of it again. While such a label is edited, the box scrolls to
+  the row the caret is on.
+- The status line shows the size of a box being resized or an area being
+  marked, and how far a move has gone.
+- The Delete, Home and End keys are read from the terminal, and `<Del>`,
+  `<Home>` and `<End>` can be written in key scripts.
+
+#### Changed
+
+- Typing a text or label ends with `Esc`, which keeps what was typed.
+  `Enter` now starts a new line instead of ending the typing, and `Ctrl+C`
+  is what puts the old content back, which `Esc` used to do. Alt+Enter and
+  Ctrl+J still start a new line.
+- A label wider than its box wraps onto the next row instead of being cut at
+  the width of the box. It is cut only when it has more rows than the box.
+- A container's title wraps too and keeps to the rows above the first box
+  inside it. A title of several lines is no longer drawn over the boxes
+  inside; what has no room above them is cut.
+
+### First working editor
+
+A canvas to draw on.
+
+#### Added
 
 - Full-screen canvas of 400x200 cells (`-canvas WxH`), larger than the window.
   The view scrolls to follow the cursor and stops at the canvas edges.
@@ -45,8 +116,30 @@ First working editor: a canvas to draw on. Nothing can be saved or exported yet.
 
 ### Known limits
 
+As things stand after both of the above.
+
 - An inner box placed in a container's title row has its top edge overwritten
   by the title; leave that row free.
 - Only single-width characters are accepted in text and labels.
-- While typing, characters can be added and deleted at the end only.
-- No select, delete, move, undo, arrows, files or export yet.
+- `Esc` ends typing and keeps what was typed, where in the other modes it
+  puts things back; there it is `Enter` that keeps. `Ctrl+C` is what puts a
+  text or label back.
+- Free text does not wrap; only labels do, since only they have a box to fit.
+- Moving up or down in a text or label goes by the column the caret is in
+  now, so a short row on the way pulls it left.
+- `End` on a row that ends in the middle of a word too wide for the box
+  shows the caret at the start of the next row.
+- A title that gets cut because a box was put, moved or pasted inside its
+  container shows the `…` but the status line does not say so until the
+  container is selected or edited.
+- No undo yet, so a delete is final.
+- Lines are not attached to boxes: a line stays where it is when the box it
+  touches is moved or resized, and its ends are not snapped again.
+- Only boxes have a style. Lines are always single, and a new box is single
+  until it is given another style.
+- Some joins between styles have no character of their own and are drawn in
+  the nearest one: a line running into a double corner makes that corner's
+  row double, and dashed boxes have solid corners.
+- A mark on a selected box covers a line's join if the line meets the box in
+  the middle of a side.
+- No arrows, files or export yet.

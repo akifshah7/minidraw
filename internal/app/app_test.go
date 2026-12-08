@@ -19,7 +19,7 @@ func TestHeadlessPlay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := hl.Play("b<Right*5><Down*2><Enter>hi<Enter>"); err != nil {
+	if err := hl.Play("b<Right*5><Down*2><Enter>hi<Esc>"); err != nil {
 		t.Fatal(err)
 	}
 	want := "┌────┐\n│ hi │\n└────┘\n\n\n NORMAL  5,2 │ b l t e  q quit\n"
@@ -166,7 +166,7 @@ func (f *fakeHost) finish() error {
 
 func TestRunUntilQuit(t *testing.T) {
 	f := startRun(t)
-	f.send("b\x1b[C\x1b[C\x1b[C\x1b[B\x1b[B\rok\r")
+	f.send("b\x1b[C\x1b[C\x1b[C\x1b[B\x1b[B\rok\x1b")
 	f.waitFor("the box", func(tm *vt.Terminal) bool {
 		return strings.HasPrefix(tm.Text(), "┌──┐\n│ok│\n└──┘\n") && strings.Contains(tm.Text(), " NORMAL  3,2")
 	})
@@ -195,7 +195,7 @@ func TestRunTakesLoneEscAsEsc(t *testing.T) {
 
 func TestRunFollowsResize(t *testing.T) {
 	f := startRun(t)
-	f.send("thello\r")
+	f.send("thello\x1b")
 	f.waitFor("the text", func(tm *vt.Terminal) bool { return strings.HasPrefix(tm.Text(), "hello\n") })
 
 	f.mu.Lock()

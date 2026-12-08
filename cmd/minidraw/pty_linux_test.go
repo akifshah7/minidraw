@@ -216,8 +216,8 @@ func TestOnARealTerminal(t *testing.T) {
 		t.Errorf("alternate screen %v, bracketed paste %v; want both on", alt, paste)
 	}
 
-	// A box: b, Shift-Right, two Downs, Enter, a label, Enter.
-	tm.send("b\x1b[1;2C\x1b[B\x1b[B\rdb\r")
+	// A box: b, Shift-Right, two Downs, Enter, a label, Esc.
+	tm.send("b\x1b[1;2C\x1b[B\x1b[B\rdb\x1b")
 	tm.waitFor("the box", func(s *vt.Terminal) bool {
 		return strings.HasPrefix(s.Text(), "┌───────┐\n│  db   │\n└───────┘\n")
 	})
@@ -250,10 +250,38 @@ func TestOnARealTerminal(t *testing.T) {
 			strings.HasPrefix(scr.Row(23), " NORMAL  8,2 │ b box") && scr.CursorX == 8 && scr.CursorY == 2
 	})
 
-	// Esc on its own, with nothing after it, is the Esc key.
-	tm.send("l\x1b[C")
-	tm.waitForStatus(" LINE  9,2 │ ")
+	// Select the box, which gets its marks, and start moving it. Esc
+	// on its own, with nothing after it, is the Esc key: the first puts the
+	// box back, the second lets go of it.
+	tm.send("s")
+	tm.waitFor("the box selected", func(s *vt.Terminal) bool {
+		return strings.HasPrefix(s.Text(), "┌───◆───┐\n◆  db   ◆\n└───◆───┘\n")
+	})
+	tm.waitForStatus(" NORMAL  8,2  1 selected │ ")
+	tm.send("m\x1b[C")
+	tm.waitFor("the box moved", func(s *vt.Terminal) bool {
+		return strings.HasPrefix(s.Text(), " ┌───◆───┐\n ◆  db   ◆\n └───◆───┘\n")
+	})
+	tm.waitForStatus(" MOVE  9,2  +1,+0 │ ")
 	tm.send("\x1b")
+	tm.waitForStatus(" NORMAL  8,2  1 selected │ ")
+	tm.send("\x1b")
+	tm.waitFor("the box as it was", func(s *vt.Terminal) bool {
+		return strings.HasPrefix(s.Text(), "┌───────┐\n│  db   │\n└───────┘\n")
+	})
+	tm.waitForStatus(" NORMAL  8,2 │ ")
+
+	tm.send("\x1b[Cl\x1b[C")
+	tm.waitForStatus(" LINE  10,2 │ ")
+	tm.send("\x1b")
+	tm.waitForStatus(" NORMAL  10,2 │ ")
+
+	// The Delete key deletes what is selected.
+	tm.send("\x1b[Dl\x1b[C\rs")
+	tm.waitForStatus(" NORMAL  10,2  1 selected │ ")
+	tm.send("\x1b[3~")
+	tm.waitForStatus(" NORMAL  10,2 │ Deleted line")
+	tm.send("\x1b[D")
 	tm.waitForStatus(" NORMAL  9,2 │ ")
 
 	// Ctrl-C reaches the editor as a key instead of killing it.

@@ -23,10 +23,13 @@ func TestDecode(t *testing.T) {
 		{"alt arrow", "\x1b[1;3A", []Key{{Code: Up, Mod: Alt}}},
 		{"ctrl arrow", "\x1b[1;5D", []Key{{Code: Left, Mod: Ctrl}}},
 		{"ctrl shift arrow", "\x1b[1;6B", []Key{{Code: Down, Mod: Ctrl | Shift}}},
+		{"delete", "\x1b[3~x\x1b[3;5~", []Key{{Code: Delete}, Char('x'), {Code: Delete}}},
 		{"alt letter", "\x1bx", []Key{{Code: Rune, Rune: 'x', Mod: Alt}}},
 		{"alt enter", "\x1b\r", []Key{{Code: Enter, Mod: Alt}}},
 		{"esc then arrow", "\x1b\x1b[A", []Key{{Code: Esc}, {Code: Up}}},
-		{"keys the editor has no use for", "\x1b[5~\x1b[H\x1b[Z\x1bOP\x00a", []Key{{}, {}, {}, {}, {}, Char('a')}},
+		{"home and end", "\x1b[H\x1b[F\x1bOH\x1bOF\x1b[1~\x1b[4~\x1b[7~\x1b[8~", []Key{{Code: Home}, {Code: End}, {Code: Home}, {Code: End}, {Code: Home}, {Code: End}, {Code: Home}, {Code: End}}},
+		{"ctrl home", "\x1b[1;5H", []Key{{Code: Home, Mod: Ctrl}}},
+		{"keys the editor has no use for", "\x1b[5~\x1b[6~\x1b[Z\x1bOP\x00a", []Key{{}, {}, {}, {}, {}, Char('a')}},
 		{"paste", "a\x1b[200~two\r\nlines \x1b[A\x1b[201~b", []Key{Char('a'), {Code: Paste, Text: "two\r\nlines \x1b[A"}, Char('b')}},
 		{"empty paste", "\x1b[200~\x1b[201~", []Key{{Code: Paste}}},
 		{"invalid utf-8 is dropped", "a\xff\xfeb", []Key{Char('a'), Char('b')}},
@@ -122,7 +125,8 @@ func TestEncodeRoundTrip(t *testing.T) {
 			keys = append(keys, Key{Code: Rune, Rune: r, Mod: Ctrl})
 		}
 	}
-	keys = append(keys, Key{Code: Esc}, Key{Code: Paste, Text: "pasted\ntext"})
+	keys = append(keys, Key{Code: Esc}, Key{Code: Delete}, Key{Code: Home}, Key{Code: End}, Key{Code: End, Mod: Shift},
+		Key{Code: Paste, Text: "pasted\ntext"})
 
 	for _, k := range keys {
 		b := Encode(k)
@@ -144,6 +148,7 @@ func TestEncodeRoundTrip(t *testing.T) {
 		{Code: Rune, Rune: '1', Mod: Ctrl},
 		{Code: Enter, Mod: Ctrl},
 		{Code: Esc, Mod: Alt},
+		{Code: Delete, Mod: Shift},
 		{Code: Rune, Rune: '\n'},
 		{Code: Unknown},
 	} {
@@ -186,7 +191,8 @@ func TestParseScript(t *testing.T) {
 		{"ab", []Step{key(Char('a')), key(Char('b'))}},
 		{"a\nb\r\n", []Step{key(Char('a')), key(Char('b'))}},
 		{"<Up><down><LEFT><Right>", []Step{key(Key{Code: Up}), key(Key{Code: Down}), key(Key{Code: Left}), key(Key{Code: Right})}},
-		{"<Enter><Esc><BS><Tab><Space>", []Step{key(Key{Code: Enter}), key(Key{Code: Esc}), key(Key{Code: Backspace}), key(Key{Code: Tab}), key(Char(' '))}},
+		{"<Enter><Esc><BS><Tab><Del><Space>", []Step{key(Key{Code: Enter}), key(Key{Code: Esc}), key(Key{Code: Backspace}), key(Key{Code: Tab}), key(Key{Code: Delete}), key(Char(' '))}},
+		{"<Home><End>", []Step{key(Key{Code: Home}), key(Key{Code: End})}},
 		{"<lt>b<gt>", []Step{key(Char('<')), key(Char('b')), key(Char('>'))}},
 		{"<S-Right><C-Up><A-Left><C-S-Down>", []Step{key(Key{Code: Right, Mod: Shift}), key(Key{Code: Up, Mod: Ctrl}), key(Key{Code: Left, Mod: Alt}), key(Key{Code: Down, Mod: Ctrl | Shift})}},
 		{"<C-c><A-Enter><A-x>", []Step{key(Key{Code: Rune, Rune: 'c', Mod: Ctrl}), key(Key{Code: Enter, Mod: Alt}), key(Key{Code: Rune, Rune: 'x', Mod: Alt})}},

@@ -13,28 +13,6 @@ const (
 	West
 )
 
-// glyphs maps every combination of directions to the character that joins
-// them. A cell reached from one side only is a line end and is drawn as a
-// plain stroke.
-var glyphs = [16]rune{
-	0:                           ' ',
-	North:                       '│',
-	South:                       '│',
-	North | South:               '│',
-	East:                        '─',
-	West:                        '─',
-	East | West:                 '─',
-	East | South:                '┌',
-	South | West:                '┐',
-	North | East:                '└',
-	North | West:                '┘',
-	North | East | South:        '├',
-	North | South | West:        '┤',
-	East | South | West:         '┬',
-	North | East | West:         '┴',
-	North | East | South | West: '┼',
-}
-
 // Tag marks which cells a shape touched, so a caller can draw some shapes
 // differently (a shape still being placed, say). Zero means unmarked.
 type Tag uint8
@@ -44,6 +22,12 @@ type Cell struct {
 	// Mask is the union of the directions of every line and box edge passing
 	// through the cell.
 	Mask Dir
+	// Dashed, Double and Heavy are the parts of Mask drawn by strokes of
+	// those styles, and Solid the part drawn by any stroke that is not
+	// dashed. What is in none of them is an ordinary light line.
+	Dashed, Solid, Double, Heavy Dir
+	// Round is set on the corners of a rounded box.
+	Round bool
 	// Ch is the character written here by a text or label, or 0.
 	Ch rune
 	// Tag is the highest tag among the shapes that touched the cell.
@@ -56,7 +40,7 @@ func (c Cell) Rune() rune {
 	if c.Ch != 0 {
 		return c.Ch
 	}
-	return glyphs[c.Mask]
+	return c.glyph()
 }
 
 // Raster is a window onto the canvas that shapes are drawn into. Anything
@@ -66,6 +50,11 @@ type Raster struct {
 	cells []Cell
 	// covering lists the boxes that hide the shape now being drawn.
 	covering []*Box
+	// style is how the strokes of the shape now being drawn look.
+	style Style
+	// scrolled is a box whose label is shown from row scrollTop on.
+	scrolled  *Box
+	scrollTop int
 }
 
 // NewRaster returns an empty raster covering area.
@@ -75,6 +64,11 @@ func NewRaster(area Rect) *Raster {
 	}
 	return &Raster{area: area, cells: make([]Cell, area.W*area.H)}
 }
+
+// ScrollLabel makes Draw show the label of b from its row top on, instead of
+// from its first row. It is for a label with more rows than its box has
+// room for, while it is being edited.
+func (r *Raster) ScrollLabel(b *Box, top int) { r.scrolled, r.scrollTop = b, top }
 
 // Draw adds shapes, given bottom first, as they look together: boxes hide
 // what is behind them (see covers) and lines join where they meet. The
@@ -99,6 +93,7 @@ func (r *Raster) Draw(shapes []Shape, mark func(Shape) Tag) {
 	}
 	type title struct {
 		box      *Box
+		rows     int
 		covering []*Box
 	}
 	var titles []title
@@ -112,7 +107,7 @@ func (r *Raster) Draw(shapes []Shape, mark func(Shape) Tag) {
 			texts = append(texts, s)
 		case *Box:
 			s.paint(r, tagOf(s))
-			if IsContainer(s, boxes) {
+			if rows := TitleRows(s, boxes); rows > 0 {
 				// The boxes inside it do not hide its title.
 				var covering []*Box
 				for _, c := range r.covering {
@@ -120,9 +115,9 @@ func (r *Raster) Draw(shapes []Shape, mark func(Shape) Tag) {
 						covering = append(covering, c)
 					}
 				}
-				titles = append(titles, title{s, covering})
+				titles = append(titles, title{s, rows, covering})
 			} else {
-				s.paintLabel(r, tagOf(s), false)
+				s.paintLabel(r, tagOf(s), 0)
 			}
 			nth++
 		default:
@@ -131,7 +126,7 @@ func (r *Raster) Draw(shapes []Shape, mark func(Shape) Tag) {
 	}
 	for _, t := range titles {
 		r.covering = t.covering
-		t.box.paintLabel(r, tagOf(t.box), true)
+		t.box.paintLabel(r, tagOf(t.box), t.rows)
 	}
 	r.covering = nil
 	for _, t := range texts {
@@ -249,6 +244,16 @@ func (r *Raster) stroke(a, b Point, tag Tag) {
 			}
 			c := r.cell(p)
 			c.Mask |= m
+			switch r.style {
+			case Dashed:
+				c.Dashed |= m
+			case Double:
+				c.Solid, c.Double = c.Solid|m, c.Double|m
+			case Heavy:
+				c.Solid, c.Heavy = c.Solid|m, c.Heavy|m
+			default:
+				c.Solid |= m
+			}
 			c.Tag = max(c.Tag, tag)
 		}
 	}

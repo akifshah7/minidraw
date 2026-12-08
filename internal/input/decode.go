@@ -124,7 +124,7 @@ func (d *Decoder) csi(final bool) (Key, int, bool) {
 	}
 	params := strings.Split(string(b[2:i]), ";")
 	switch b[i] {
-	case 'A', 'B', 'C', 'D':
+	case 'A', 'B', 'C', 'D', 'H', 'F':
 		var mod Mod
 		if len(params) == 2 {
 			// The second parameter is one more than a bit set of
@@ -135,9 +135,16 @@ func (d *Decoder) csi(final bool) (Key, int, bool) {
 		}
 		return arrow(b[i], mod), i + 1, true
 	case '~':
-		if params[0] == "200" {
+		switch params[0] {
+		case "200":
 			d.pasting = true
 			return Key{}, i + 1, false
+		case "3":
+			return Key{Code: Delete}, i + 1, true
+		case "1", "7":
+			return Key{Code: Home}, i + 1, true
+		case "4", "8":
+			return Key{Code: End}, i + 1, true
 		}
 	}
 	return Key{Code: Unknown}, i + 1, true
@@ -153,6 +160,10 @@ func arrow(final byte, mod Mod) Key {
 		return Key{Code: Right, Mod: mod}
 	case 'D':
 		return Key{Code: Left, Mod: mod}
+	case 'H':
+		return Key{Code: Home, Mod: mod}
+	case 'F':
+		return Key{Code: End, Mod: mod}
 	}
 	return Key{Code: Unknown}
 }

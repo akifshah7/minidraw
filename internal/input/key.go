@@ -21,6 +21,10 @@ const (
 	Tab
 	// Paste is text pasted into the terminal in one go; Key.Text holds it.
 	Paste
+	// Delete is the Delete key, not Backspace.
+	Delete
+	Home
+	End
 )
 
 // Mod is a set of modifier keys held with a key.

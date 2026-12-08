@@ -75,24 +75,32 @@ func (d *Document) AddBox(r Rect) (*Box, error) {
 // AddLine adds a line through pts, exactly as given. Use SnapEnds first to
 // join it to boxes it almost reaches.
 func (d *Document) AddLine(pts ...Point) (*Line, error) {
+	if err := d.checkLine(pts); err != nil {
+		return nil, err
+	}
+	l := &Line{id: d.newID(), Points: append([]Point(nil), pts...)}
+	d.shapes = append(d.shapes, l)
+	return l, nil
+}
+
+// checkLine reports whether pts can be the points of a line on this canvas.
+func (d *Document) checkLine(pts []Point) error {
 	if len(pts) < 2 {
-		return nil, ErrLineShape
+		return ErrLineShape
 	}
 	for i, p := range pts {
 		if !d.Bounds().Contains(p) {
-			return nil, ErrOutside
+			return ErrOutside
 		}
 		if i == 0 {
 			continue
 		}
 		prev := pts[i-1]
 		if p == prev || (p.X != prev.X && p.Y != prev.Y) {
-			return nil, ErrLineShape
+			return ErrLineShape
 		}
 	}
-	l := &Line{id: d.newID(), Points: append([]Point(nil), pts...)}
-	d.shapes = append(d.shapes, l)
-	return l, nil
+	return nil
 }
 
 // AddText adds free text whose first character is at at.
