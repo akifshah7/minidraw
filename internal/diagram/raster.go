@@ -1,0 +1,266 @@
+package diagram
+
+import "strings"
+
+// Dir is a set of the four directions in which a cell's line continues into
+// its neighbours.
+type Dir uint8
+
+const (
+	North Dir = 1 << iota
+	East
+	South
+	West
+)
+
+// glyphs maps every combination of directions to the character that joins
+// them. A cell reached from one side only is a line end and is drawn as a
+// plain stroke.
+var glyphs = [16]rune{
+	0:                           ' ',
+	North:                       '│',
+	South:                       '│',
+	North | South:               '│',
+	East:                        '─',
+	West:                        '─',
+	East | West:                 '─',
+	East | South:                '┌',
+	South | West:                '┐',
+	North | East:                '└',
+	North | West:                '┘',
+	North | East | South:        '├',
+	North | South | West:        '┤',
+	East | South | West:         '┬',
+	North | East | West:         '┴',
+	North | East | South | West: '┼',
+}
+
+// Tag marks which cells a shape touched, so a caller can draw some shapes
+// differently (a shape still being placed, say). Zero means unmarked.
+type Tag uint8
+
+// Cell is what ended up in one canvas cell after shapes were drawn.
+type Cell struct {
+	// Mask is the union of the directions of every line and box edge passing
+	// through the cell.
+	Mask Dir
+	// Ch is the character written here by a text or label, or 0.
+	Ch rune
+	// Tag is the highest tag among the shapes that touched the cell.
+	Tag Tag
+}
+
+// Rune is the character to show: text wins over lines, and lines that meet
+// are joined by the matching corner, tee or cross.
+func (c Cell) Rune() rune {
+	if c.Ch != 0 {
+		return c.Ch
+	}
+	return glyphs[c.Mask]
+}
+
+// Raster is a window onto the canvas that shapes are drawn into. Anything
+// outside the window is clipped.
+type Raster struct {
+	area  Rect
+	cells []Cell
+	// covering lists the boxes that hide the shape now being drawn.
+	covering []*Box
+}
+
+// NewRaster returns an empty raster covering area.
+func NewRaster(area Rect) *Raster {
+	if area.Empty() {
+		return &Raster{area: Rect{X: area.X, Y: area.Y}}
+	}
+	return &Raster{area: area, cells: make([]Cell, area.W*area.H)}
+}
+
+// Draw adds shapes, given bottom first, as they look together: boxes hide
+// what is behind them (see covers) and lines join where they meet. The
+// cells a shape touches are marked with the tag that mark returns for it;
+// a nil mark leaves everything unmarked.
+//
+// Characters go on in three rounds, so that what must stay readable does:
+// centred labels along with the lines and edges, then the titles of boxes
+// that hold other boxes, then free text on top of everything.
+func (r *Raster) Draw(shapes []Shape, mark func(Shape) Tag) {
+	var boxes []*Box
+	for _, s := range shapes {
+		if b, ok := s.(*Box); ok {
+			boxes = append(boxes, b)
+		}
+	}
+	tagOf := func(s Shape) Tag {
+		if mark == nil {
+			return 0
+		}
+		return mark(s)
+	}
+	type title struct {
+		box      *Box
+		covering []*Box
+	}
+	var titles []title
+	var texts []*Text
+
+	nth := 0 // how many boxes come before the current shape
+	for _, s := range shapes {
+		r.covering = covers(s, nth, boxes)
+		switch s := s.(type) {
+		case *Text:
+			texts = append(texts, s)
+		case *Box:
+			s.paint(r, tagOf(s))
+			if IsContainer(s, boxes) {
+				// The boxes inside it do not hide its title.
+				var covering []*Box
+				for _, c := range r.covering {
+					if !s.Interior().ContainsRect(c.Rect) {
+						covering = append(covering, c)
+					}
+				}
+				titles = append(titles, title{s, covering})
+			} else {
+				s.paintLabel(r, tagOf(s), false)
+			}
+			nth++
+		default:
+			s.paint(r, tagOf(s))
+		}
+	}
+	for _, t := range titles {
+		r.covering = t.covering
+		t.box.paintLabel(r, tagOf(t.box), true)
+	}
+	r.covering = nil
+	for _, t := range texts {
+		t.paint(r, tagOf(t))
+	}
+}
+
+// DrawAll adds every shape of the document, unmarked.
+func (r *Raster) DrawAll(d *Document) { r.Draw(d.Shapes(), nil) }
+
+// Mark puts a single character at p, on top of whatever is there.
+func (r *Raster) Mark(p Point, ch rune, tag Tag) {
+	if c := r.cell(p); c != nil {
+		c.Ch = ch
+		c.Tag = max(c.Tag, tag)
+	}
+}
+
+// At returns the cell at canvas position p, or an empty cell outside the
+// raster's area.
+func (r *Raster) At(p Point) Cell {
+	if c := r.cell(p); c != nil {
+		return *c
+	}
+	return Cell{}
+}
+
+// Text returns the raster as lines of characters, one per row, with trailing
+// spaces removed.
+func (r *Raster) Text() string {
+	var sb strings.Builder
+	row := make([]rune, r.area.W)
+	for y := 0; y < r.area.H; y++ {
+		for x := range row {
+			row[x] = r.cells[y*r.area.W+x].Rune()
+		}
+		sb.WriteString(strings.TrimRight(string(row), " "))
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
+func (r *Raster) cell(p Point) *Cell {
+	if !r.area.Contains(p) {
+		return nil
+	}
+	return &r.cells[(p.Y-r.area.Y)*r.area.W+(p.X-r.area.X)]
+}
+
+// hidden reports whether a line or box edge of the shape now being drawn is
+// hidden at p: inside a box covering it. On that box's own edge it shows,
+// and joins the edge.
+func (r *Raster) hidden(p Point) bool {
+	for _, b := range r.covering {
+		if b.Interior().Contains(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// labelHidden reports whether a label character of the shape now being
+// drawn is hidden at p. Unlike a line it has nothing to join, so the edge
+// of a covering box hides it too.
+func (r *Raster) labelHidden(p Point) bool {
+	for _, b := range r.covering {
+		if b.Rect.Contains(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// stroke draws the straight segment from a to b, which must share a row or a
+// column. Every cell points at its neighbours along the segment, so the two
+// end cells point inwards only and join whatever else passes through them.
+//
+// Where the segment is hidden it draws nothing, and the cells either side of
+// a hidden stretch do not point into it. That is what makes a line passing
+// behind a box end in a tee on each of the box's edges.
+func (r *Raster) stroke(a, b Point, tag Tag) {
+	var fwd, back Dir
+	var dx, dy int
+	switch {
+	case a.Y == b.Y && a.X < b.X:
+		fwd, back, dx = East, West, 1
+	case a.Y == b.Y && a.X > b.X:
+		fwd, back, dx = West, East, -1
+	case a.X == b.X && a.Y < b.Y:
+		fwd, back, dy = South, North, 1
+	case a.X == b.X && a.Y > b.Y:
+		fwd, back, dy = North, South, -1
+	default:
+		return
+	}
+	span := RectFromCorners(a, b)
+	// Only the part inside the window needs visiting.
+	x0, x1 := max(span.X, r.area.X), min(span.Right(), r.area.Right())
+	y0, y1 := max(span.Y, r.area.Y), min(span.Bottom(), r.area.Bottom())
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			p := Point{x, y}
+			if r.hidden(p) {
+				continue
+			}
+			var m Dir
+			if p != b && !r.hidden(Point{x + dx, y + dy}) {
+				m |= fwd
+			}
+			if p != a && !r.hidden(Point{x - dx, y - dy}) {
+				m |= back
+			}
+			if m == 0 {
+				continue
+			}
+			c := r.cell(p)
+			c.Mask |= m
+			c.Tag = max(c.Tag, tag)
+		}
+	}
+}
+
+// write puts the characters of s in a row starting at p, leaving out the
+// ones that are hidden.
+func (r *Raster) write(p Point, s string, tag Tag) {
+	for _, ch := range s {
+		if !r.labelHidden(p) {
+			r.Mark(p, ch, tag)
+		}
+		p.X++
+	}
+}

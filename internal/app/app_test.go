@@ -1,0 +1,267 @@
+package app
+
+import (
+	"errors"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"minidraw/internal/diagram"
+	"minidraw/internal/term"
+	"minidraw/internal/vt"
+)
+
+func TestHeadlessPlay(t *testing.T) {
+	hl, err := NewHeadless(diagram.New(100, 50), 30, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hl.Play("b<Right*5><Down*2><Enter>hi<Enter>"); err != nil {
+		t.Fatal(err)
+	}
+	want := "┌────┐\n│ hi │\n└────┘\n\n\n NORMAL  5,2 │ b l t e  q quit\n"
+	if got := hl.Screen(); got != want {
+		t.Errorf("screen:\n%s\nwant:\n%s", got, want)
+	}
+	if err := hl.Check(); err != nil {
+		t.Error(err)
+	}
+
+	if err := hl.Play("<Right><Nope>"); err == nil || !strings.Contains(err.Error(), "<Nope>") {
+		t.Errorf("Play with an unknown key = %v, want an error naming it", err)
+	}
+	if got := hl.Editor.Cursor(); got != (diagram.Point{X: 5, Y: 2}) {
+		t.Errorf("cursor at %v: a script with an error in it must not be half carried out", got)
+	}
+
+	// Keys after the one that quits are not carried out.
+	if err := hl.Play("qyb<Right>"); err != nil {
+		t.Fatal(err)
+	}
+	if !hl.Done() {
+		t.Error("not done after q then y")
+	}
+}
+
+// Check is what the editor tests rely on to notice a wrong screen, so it has
+// to notice one.
+func TestHeadlessCheckNoticesDifferences(t *testing.T) {
+	for name, spoil := range map[string]string{
+		"a stray character":      "\x1b[2;2Hx",
+		"a wrong style":          "\x1b[1;1H\x1b[1m \x1b[0m",
+		"the cursor moved":       "\x1b[3;3H",
+		"the cursor hidden":      "\x1b[?25l",
+		"an unknown escape code": "\x1b[5n",
+	} {
+		hl, err := NewHeadless(diagram.New(100, 50), 30, 6)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := hl.Check(); err != nil {
+			t.Fatalf("fresh session: %v", err)
+		}
+		hl.Term.Write([]byte(spoil))
+		if hl.Check() == nil {
+			t.Errorf("Check did not notice %s", name)
+		}
+	}
+}
+
+// fakeHost is a terminal for Run made of an emulator and a pipe.
+type fakeHost struct {
+	t *testing.T
+
+	mu   sync.Mutex
+	term *vt.Terminal
+	w, h int
+
+	keys    *io.PipeWriter
+	resized chan os.Signal
+	stop    chan os.Signal
+	result  chan error
+}
+
+func (f *fakeHost) Write(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.term.Write(p)
+}
+
+func (f *fakeHost) size() (int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.w, f.h
+}
+
+func startRun(t *testing.T) *fakeHost {
+	t.Helper()
+	keysR, keysW := io.Pipe()
+	f := &fakeHost{
+		t: t, term: vt.New(80, 8), w: 80, h: 8,
+		keys:    keysW,
+		resized: make(chan os.Signal, 1),
+		stop:    make(chan os.Signal, 1),
+		result:  make(chan error, 1),
+	}
+	go func() {
+		f.result <- Run(diagram.New(100, 50), Host{In: keysR, Out: f, Size: f.size, Resized: f.resized, Stop: f.stop})
+	}()
+	// If the test fails before Run has ended, end it, so no goroutine is
+	// left reading.
+	t.Cleanup(func() { keysW.Close() })
+	f.waitFor("the first screen", func(tm *vt.Terminal) bool { return strings.Contains(tm.Text(), " NORMAL  0,0") })
+	return f
+}
+
+func (f *fakeHost) send(keys string) {
+	f.t.Helper()
+	if _, err := f.keys.Write([]byte(keys)); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fakeHost) waitFor(what string, cond func(*vt.Terminal) bool) {
+	f.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		f.mu.Lock()
+		ok, screen := cond(f.term), f.term.Text()
+		f.mu.Unlock()
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatalf("timed out waiting for %s; screen:\n%s", what, screen)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// finish waits for Run to return and checks it gave the terminal back.
+func (f *fakeHost) finish() error {
+	f.t.Helper()
+	var err error
+	select {
+	case err = <-f.result:
+	case <-time.After(10 * time.Second):
+		f.t.Fatal("Run did not return")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.term.AltScreen() || f.term.BracketedPaste || !f.term.Screen().CursorShown {
+		f.t.Errorf("terminal not given back: alt screen %v, bracketed paste %v, cursor shown %v",
+			f.term.AltScreen(), f.term.BracketedPaste, f.term.Screen().CursorShown)
+	}
+	if got := f.term.Text(); strings.TrimSpace(got) != "" {
+		f.t.Errorf("the editor drew on the main screen:\n%s", got)
+	}
+	if len(f.term.Unhandled) > 0 {
+		f.t.Errorf("escape codes the emulator does not know: %q", f.term.Unhandled)
+	}
+	return err
+}
+
+func TestRunUntilQuit(t *testing.T) {
+	f := startRun(t)
+	f.send("b\x1b[C\x1b[C\x1b[C\x1b[B\x1b[B\rok\r")
+	f.waitFor("the box", func(tm *vt.Terminal) bool {
+		return strings.HasPrefix(tm.Text(), "┌──┐\n│ok│\n└──┘\n") && strings.Contains(tm.Text(), " NORMAL  3,2")
+	})
+	f.send("q")
+	f.waitFor("the question", func(tm *vt.Terminal) bool { return strings.Contains(tm.Text(), "Quit anyway?") })
+	f.send("y")
+	if err := f.finish(); err != nil {
+		t.Errorf("Run = %v, want nil after quitting", err)
+	}
+}
+
+// The Esc key arrives as the same byte that starts every arrow key. Run has
+// to decide it was Esc on its own, once nothing follows.
+func TestRunTakesLoneEscAsEsc(t *testing.T) {
+	f := startRun(t)
+	f.send("l\x1b[C")
+	f.waitFor("line mode", func(tm *vt.Terminal) bool { return strings.Contains(tm.Text(), " LINE  1,0") })
+	f.send("\x1b")
+	f.waitFor("normal mode again", func(tm *vt.Terminal) bool { return strings.Contains(tm.Text(), " NORMAL  1,0") })
+	// Had the Esc still been held, this would be read as Alt-q and ignored.
+	f.send("q")
+	if err := f.finish(); err != nil {
+		t.Errorf("Run = %v, want nil after quitting", err)
+	}
+}
+
+func TestRunFollowsResize(t *testing.T) {
+	f := startRun(t)
+	f.send("thello\r")
+	f.waitFor("the text", func(tm *vt.Terminal) bool { return strings.HasPrefix(tm.Text(), "hello\n") })
+
+	f.mu.Lock()
+	f.term.Resize(100, 12)
+	f.w, f.h = 100, 12
+	f.mu.Unlock()
+	f.resized <- os.Interrupt // any signal will do; Run only asks for the size again
+	f.waitFor("the screen at the new size", func(tm *vt.Terminal) bool {
+		s := tm.Screen()
+		// The status line has moved to the new last row and reaches the
+		// new right edge.
+		return s.Row(0) == "hello" && s.Row(7) == "" && strings.HasPrefix(s.Row(11), " NORMAL  0,0") &&
+			s.At(99, 11).Style == term.Reverse
+	})
+	f.send("q")
+	f.waitFor("the question", func(tm *vt.Terminal) bool { return strings.Contains(tm.Text(), "Quit anyway?") })
+	f.send("y")
+	if err := f.finish(); err != nil {
+		t.Errorf("Run = %v, want nil after quitting", err)
+	}
+}
+
+func TestRunEndsOnSignal(t *testing.T) {
+	f := startRun(t)
+	f.send("b")
+	f.stop <- os.Interrupt
+	err := f.finish()
+	var stopped *StoppedError
+	if !errors.As(err, &stopped) || stopped.Signal != os.Interrupt {
+		t.Errorf("Run = %v, want a StoppedError for the signal", err)
+	}
+}
+
+func TestRunEndsWhenInputCloses(t *testing.T) {
+	f := startRun(t)
+	f.keys.Close()
+	if err := f.finish(); !errors.Is(err, ErrInputClosed) {
+		t.Errorf("Run = %v, want ErrInputClosed", err)
+	}
+}
+
+// A crash must not leave the user on the editor's screen with no cursor.
+func TestRunGivesTheScreenBackOnPanic(t *testing.T) {
+	keysR, keysW := io.Pipe()
+	defer keysW.Close()
+	tm := vt.New(80, 8)
+	calls := 0
+	size := func() (int, int) {
+		if calls++; calls > 1 {
+			panic("boom")
+		}
+		return 80, 8
+	}
+	resized := make(chan os.Signal, 1)
+	resized <- os.Interrupt // makes Run ask for the size a second time
+
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("Run returned instead of passing the panic on")
+			}
+		}()
+		Run(diagram.New(100, 50), Host{In: keysR, Out: tm, Size: size, Resized: resized})
+	}()
+	if tm.AltScreen() || tm.BracketedPaste || !tm.Screen().CursorShown {
+		t.Errorf("terminal not given back: alt screen %v, bracketed paste %v, cursor shown %v",
+			tm.AltScreen(), tm.BracketedPaste, tm.Screen().CursorShown)
+	}
+}

@@ -1,0 +1,297 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+	"unsafe"
+
+	"minidraw/internal/vt"
+)
+
+// terminal is the program running on a real pseudo-terminal, with a
+// terminal emulator reading everything it writes. This is the one place the
+// parts that need a real terminal are exercised: raw mode, the window size,
+// the resize signal, and putting everything back on the way out.
+type terminal struct {
+	t      *testing.T
+	master int // our end: what we write here, the program reads as keys
+	slave  int // the program's end, kept open to inspect its settings
+	// tty wraps slave. It is held here because an os.File closes its
+	// descriptor when it is garbage collected.
+	tty    *os.File
+	cmd    *exec.Cmd
+	exited chan struct{} // closed once the program has ended
+
+	mu     sync.Mutex
+	screen *vt.Terminal
+
+	before syscall.Termios // the settings before the program started
+}
+
+type winsize struct{ Row, Col, Xpixel, Ypixel uint16 }
+
+func ioctl(fd int, req uintptr, arg unsafe.Pointer) error {
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), req, uintptr(arg)); errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+func startOnTerminal(t *testing.T, w, h int, args ...string) *terminal {
+	t.Helper()
+	master, err := syscall.Open("/dev/ptmx", syscall.O_RDWR|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Skipf("no pseudo-terminals here: %v", err)
+	}
+	var unlock int32
+	var number uint32
+	if err := ioctl(master, syscall.TIOCSPTLCK, unsafe.Pointer(&unlock)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ioctl(master, syscall.TIOCGPTN, unsafe.Pointer(&number)); err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("/dev/pts/%d", number)
+	slave, err := syscall.Open(name, syscall.O_RDWR|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tm := &terminal{t: t, master: master, slave: slave, screen: vt.New(w, h), exited: make(chan struct{})}
+	if err := ioctl(master, syscall.TIOCSWINSZ, unsafe.Pointer(&winsize{Row: uint16(h), Col: uint16(w)})); err != nil {
+		t.Fatal(err)
+	}
+	tm.before = tm.settings()
+
+	tm.tty = os.NewFile(uintptr(slave), name)
+	tm.cmd = minidraw(t, args...)
+	tm.cmd.Stdin, tm.cmd.Stdout, tm.cmd.Stderr = tm.tty, tm.tty, tm.tty
+	// Its own session with the pseudo-terminal as controlling terminal, as
+	// when started from a shell in a terminal window.
+	tm.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := tm.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		tm.cmd.Wait()
+		close(tm.exited)
+	}()
+
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		buf := make([]byte, 4096)
+		for {
+			n, err := syscall.Read(master, buf)
+			if n > 0 {
+				tm.mu.Lock()
+				tm.screen.Write(buf[:n])
+				tm.mu.Unlock()
+			}
+			if err == syscall.EINTR {
+				continue
+			}
+			if err != nil || n == 0 {
+				return
+			}
+		}
+	}()
+
+	t.Cleanup(func() {
+		tm.cmd.Process.Kill()
+		select {
+		case <-tm.exited:
+		case <-time.After(10 * time.Second):
+			t.Error("the program could not be killed")
+		}
+		// With the program gone and our copy of its end closed, reading
+		// our end fails, which ends the reader.
+		tm.tty.Close()
+		<-readerDone
+		syscall.Close(master)
+	})
+	return tm
+}
+
+func (tm *terminal) settings() syscall.Termios {
+	tm.t.Helper()
+	var s syscall.Termios
+	if err := ioctl(tm.slave, syscall.TCGETS, unsafe.Pointer(&s)); err != nil {
+		tm.t.Fatal(err)
+	}
+	return s
+}
+
+func (tm *terminal) send(keys string) {
+	tm.t.Helper()
+	if _, err := syscall.Write(tm.master, []byte(keys)); err != nil {
+		tm.t.Fatal(err)
+	}
+}
+
+func (tm *terminal) resize(w, h int) {
+	tm.t.Helper()
+	tm.mu.Lock()
+	tm.screen.Resize(w, h)
+	tm.mu.Unlock()
+	// Setting the size makes the kernel send the program SIGWINCH, exactly
+	// as a terminal window being resized does.
+	if err := ioctl(tm.master, syscall.TIOCSWINSZ, unsafe.Pointer(&winsize{Row: uint16(h), Col: uint16(w)})); err != nil {
+		tm.t.Fatal(err)
+	}
+}
+
+func (tm *terminal) waitFor(what string, cond func(*vt.Terminal) bool) {
+	tm.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		tm.mu.Lock()
+		ok, text := cond(tm.screen), tm.screen.Text()
+		tm.mu.Unlock()
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			tm.t.Fatalf("timed out waiting for %s; screen:\n%s", what, text)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (tm *terminal) waitForStatus(prefix string) {
+	tm.t.Helper()
+	tm.waitFor("a status line starting "+prefix, func(s *vt.Terminal) bool {
+		scr := s.Screen()
+		return strings.HasPrefix(scr.Row(scr.H-1), prefix)
+	})
+}
+
+// waitForExit waits for the program to end, returns its exit code, and
+// checks that it left the terminal as it found it.
+func (tm *terminal) waitForExit() int {
+	tm.t.Helper()
+	select {
+	case <-tm.exited:
+	case <-time.After(15 * time.Second):
+		tm.t.Fatal("the program did not exit")
+	}
+	if after := tm.settings(); after != tm.before {
+		tm.t.Errorf("terminal settings were not put back:\n got %+v\nwant %+v", after, tm.before)
+	}
+	// The last of its output may still be on the way to the emulator.
+	tm.waitFor("the shell's screen to come back", func(s *vt.Terminal) bool {
+		return !s.AltScreen() && s.Screen().CursorShown && !s.BracketedPaste
+	})
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	if u := tm.screen.Unhandled; len(u) > 0 {
+		tm.t.Errorf("the program wrote escape codes the emulator does not know: %q", u)
+	}
+	return tm.cmd.ProcessState.ExitCode()
+}
+
+func isRaw(s syscall.Termios) bool {
+	return s.Lflag&(syscall.ICANON|syscall.ECHO|syscall.ISIG) == 0
+}
+
+func TestOnARealTerminal(t *testing.T) {
+	tm := startOnTerminal(t, 80, 24)
+	if isRaw(tm.before) {
+		t.Fatal("the new pseudo-terminal is already raw, so the test cannot tell what the program changes")
+	}
+	tm.waitForStatus(" NORMAL  0,0 │ b box")
+	if !isRaw(tm.settings()) {
+		t.Error("terminal is not in raw mode while the editor runs")
+	}
+	tm.mu.Lock()
+	alt, paste := tm.screen.AltScreen(), tm.screen.BracketedPaste
+	tm.mu.Unlock()
+	if !alt || !paste {
+		t.Errorf("alternate screen %v, bracketed paste %v; want both on", alt, paste)
+	}
+
+	// A box: b, Shift-Right, two Downs, Enter, a label, Enter.
+	tm.send("b\x1b[1;2C\x1b[B\x1b[B\rdb\r")
+	tm.waitFor("the box", func(s *vt.Terminal) bool {
+		return strings.HasPrefix(s.Text(), "┌───────┐\n│  db   │\n└───────┘\n")
+	})
+	tm.waitForStatus(" NORMAL  8,2 │ ")
+
+	// The window grows: the status line moves to the new last row and
+	// nothing is left behind where it was.
+	tm.resize(100, 30)
+	tm.waitFor("the screen at 100x30", func(s *vt.Terminal) bool {
+		scr := s.Screen()
+		return strings.HasPrefix(scr.Row(29), " NORMAL  8,2 │ ") && scr.Row(23) == "" && scr.Row(1) == "│  db   │"
+	})
+	// And shrinks to less than the box, leaving its corner by the cursor.
+	tm.resize(6, 3)
+	tm.waitFor("the screen at 6x3", func(s *vt.Terminal) bool {
+		scr := s.Screen()
+		return scr.Row(2) == "NORMAL" && scr.Row(0) == "   │" && scr.Row(1) == "───┘" && scr.CursorX == 3 && scr.CursorY == 1
+	})
+	// Down to a single cell, which still shows the cursor.
+	tm.resize(1, 1)
+	tm.waitFor("the screen at 1x1", func(s *vt.Terminal) bool {
+		scr := s.Screen()
+		return scr.Row(0) == "┘" && scr.CursorShown && scr.CursorX == 0 && scr.CursorY == 0
+	})
+	// Back at the first size the view is back where it was, too.
+	tm.resize(80, 24)
+	tm.waitFor("the screen back at 80x24", func(s *vt.Terminal) bool {
+		scr := s.Screen()
+		return strings.HasPrefix(s.Text(), "┌───────┐\n│  db   │\n└───────┘\n") &&
+			strings.HasPrefix(scr.Row(23), " NORMAL  8,2 │ b box") && scr.CursorX == 8 && scr.CursorY == 2
+	})
+
+	// Esc on its own, with nothing after it, is the Esc key.
+	tm.send("l\x1b[C")
+	tm.waitForStatus(" LINE  9,2 │ ")
+	tm.send("\x1b")
+	tm.waitForStatus(" NORMAL  9,2 │ ")
+
+	// Ctrl-C reaches the editor as a key instead of killing it.
+	tm.send("\x03")
+	tm.waitForStatus(" QUIT  9,2 │ ")
+	tm.send("n")
+	tm.waitForStatus(" NORMAL  9,2 │ ")
+
+	tm.send("q")
+	tm.waitForStatus(" QUIT  9,2 │ ")
+	tm.send("y")
+	if code := tm.waitForExit(); code != 0 {
+		t.Errorf("exit code %d after quitting, want 0", code)
+	}
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	if got := strings.TrimSpace(tm.screen.Text()); got != "" {
+		t.Errorf("after quitting, the shell's screen shows:\n%s\nwant it untouched", got)
+	}
+}
+
+// Killed from outside, the program still puts the terminal back.
+func TestTerminalIsRestoredWhenKilled(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT} {
+		t.Run(sig.String(), func(t *testing.T) {
+			tm := startOnTerminal(t, 80, 24)
+			tm.waitForStatus(" NORMAL  0,0 │ ")
+			tm.send("b\x1b[C\x1b[B")
+			tm.waitForStatus(" BOX  1,1  2x2 │ ")
+			if err := tm.cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			if code, want := tm.waitForExit(), 128+int(sig); code != want {
+				t.Errorf("exit code %d, want %d", code, want)
+			}
+			tm.waitFor("the reason on the shell's screen", func(s *vt.Terminal) bool {
+				return strings.Contains(s.Text(), "minidraw: stopped by signal")
+			})
+		})
+	}
+}
