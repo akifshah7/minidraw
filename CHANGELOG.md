@@ -4,6 +4,231 @@ What changed, newest first. [FEATURES.md](FEATURES.md) has the whole plan.
 
 ## Unreleased
 
+### Diagrams written as text: layout
+
+The boxes of a description are placed by its arrows: in layers from the
+top of the drawing down, each box below the boxes that point at it.
+
+    box web "Web shop"
+    box api "API\nserver"
+    box db
+    box order-service
+
+    web -> api
+    api -> db
+    api -> order-service
+    order-service -> web
+
+opens as
+
+           ┌──────────┐
+           │ Web shop │◄────────┐
+           └────┬─────┘         │
+                │               │
+                │               │
+                │               │
+                ▼               │
+            ┌────────┐          │
+            │  API   │          │
+       ┌────┤ server │          │
+       │    └────┬───┘          │
+       │         │              │
+       │         │              │
+       │         │              │
+       ▼         ▼              │
+    ┌────┐    ┌───────────────┐ │
+    │ db │    │ order-service ├─┘
+    └────┘    └───────────────┘
+
+#### Added
+
+- Layers. A box that no arrow points at is in the first layer, at the
+  top of the drawing. Any other box is in the layer right under the
+  lowest of the boxes that point at it. So every arrow points down,
+  however many layers it passes, and no box is further down than its
+  arrows put it.
+- Arrows that go round in a circle cannot all point down. The one that
+  points up is the arrow that closes the circle, which is the one of
+  them written last, and it puts no box under another: with `a -> b`,
+  `b -> c` and `c -> a` in that order, `a` is at the top and the third
+  arrow goes back up to it. `a -> b` and `b -> a` are the smallest
+  circle. So the order of the arrows says which box of a circle is at
+  the top.
+- The boxes of a layer are a row, from left to right in the order they
+  are written in, four columns apart. The layers are four rows apart.
+- Every layer has its middle where the widest layer has, so a box with
+  one box under it is right above it, joined by a straight line, and a
+  box with three under it is above the second of them.
+- A box with no arrow at all is in the first layer.
+
+#### Changed
+
+- The boxes of a description are no longer put down in the order of the
+  file, in rows as wide as a screen. A description with no arrows is
+  one layer now, so one row of boxes, where it was several rows of 80
+  columns.
+- A row of boxes is as long as its layer and can be wider than the
+  screen, up to the 400 columns of the canvas. It is folded only there:
+  a layer too wide for the canvas, of some twenty boxes or more, goes
+  on in a second row under its first. Folded at 80 columns, half of a
+  layer would lie under the other half and read as the next layer.
+- The canvas of a drawing made from a description is as high as its
+  layers need. Boxes in a row, each pointing at the next, take a layer
+  each, seven rows for a box of one line: there is room for some 1400
+  of them, and the box after that is refused with its line.
+- The arrows are drawn as before, between the boxes where the layers
+  put them: straight down from a box to one right under it, and with as
+  few corners as will do otherwise.
+
+### Diagrams written as text: arrows
+
+`web -> order-service` in a description draws a connector between the
+two boxes. The boxes are still put in rows, in the order of the file.
+
+#### Added
+
+- An arrow in a description: the names of two boxes with `->` between
+  them, on a line of its own.
+
+      box web "Web shop"
+      box order-service
+      web -> order-service
+
+  It is drawn as a connector from the first box to the second, with an
+  arrow head on the second: a line attached to both boxes, the same as
+  one drawn from box to box in the editor. It follows its boxes when
+  they are moved, is selected, changed and deleted like any line, and
+  is saved with the drawing.
+- The `->` has a space on either side, as a name can have a `-` in it:
+  `web->api` is one word, and the error says so.
+- An arrow may come before the lines of its boxes or after them, and
+  can be the first line of the file.
+- Both names of an arrow are boxes of the file. A name that no box has
+  is an error on the line of the arrow, `there is no box "mail": a box
+  that an arrow names has a line of its own, box mail`, so a name typed
+  wrong is found and does not become a box.
+- An arrow is between two different boxes, once: `a -> a` and the same
+  arrow a second time are errors. `a -> b` and `b -> a` are two arrows,
+  and two lines.
+- Where an arrow is drawn is worked out as for a connector in the
+  editor. Two boxes side by side, or one above the other, are joined
+  straight across. Others are joined with as few corners as will do,
+  round the boxes in the way and clear of the other lines: with one
+  corner where the way is clear, and out through the top or the bottom
+  of a box and round where another box is in between.
+- Each arrow has a cell of its own on the border of a box where there
+  is one left on a side that will do. A second arrow on the one cell at
+  the left or right of a box three rows high goes out through the top
+  or the bottom instead.
+- The arrows that can be straight lines are given their places first,
+  whatever the order they are written in, and the others follow in the
+  order of the file: of two that want the same way, the one written
+  first has it.
+- The arrows move no box: the boxes are where they would be without
+  them.
+- `minidraw -export txt|ascii` draws the arrows of a description like
+  the rest of it.
+- Inside the program, `Document.Connect` joins two boxes with a
+  connector where its route is best, and `Document.ConnectStraight`
+  does so only where that is a straight line.
+
+#### Changed
+
+- The rows of boxes made from a description are four rows apart, where
+  they were two. Lines between two rows of boxes need the room: the row
+  next to each row of boxes is where arrows that end on those boxes
+  have their heads, and the two in between are for lines to run along.
+  A description with no arrows has the wider rows too.
+- A file that is neither a drawing nor a description is told so in
+  these words now: `it begins with neither "minidraw 1" nor "box" nor
+  an arrow`.
+- A line of a description that is no statement is told what a statement
+  is: `expected a box (box NAME) or an arrow (NAME -> NAME), found
+  "line"`, where it was `expected "box", found "line"`.
+- The code that gives a line end its cell on the side of a box it has
+  turned to is one function now (`seat`), used for the lines that
+  follow a moved box, as before, and for new connectors. What a route
+  keeps apart from is found without going through all the shapes for
+  every line end, which a drawing with hundreds of lines felt.
+
+### Diagrams written as text: boxes
+
+The first of the text language: a file with a line for each box, a name
+and a label, opens as a drawing of those boxes. No arrows yet, and
+nothing is worked out about where the boxes go.
+
+#### Added
+
+- A diagram can be written as text, a description, and opened as a
+  drawing: `minidraw shop.txt`, or `o` and the name in the editor.
+
+      # the shop
+      box web  "Web shop"
+      box api  "API\nserver"
+      box db
+
+  Each line is a box: the word `box`, its name, and its label between
+  double quotes. A box with no label shows its name.
+- A name is made of letters, digits, `_` and `-` and begins with a
+  letter or `_`: `api`, `order-service`, `auth-gw`. No two boxes have
+  the same. Nothing refers to a name yet.
+- A line is broken into its words at spaces and tabs and nowhere else,
+  which is what leaves `-` free to be part of a name. The arrows to
+  come will be written with spaces around them, `web -> order-service`.
+- A label is written as in the file of a drawing: `\n` is a line break,
+  `\"` and `\\` a quote and a backslash, and the rest is as it is typed,
+  in UTF-8, wide characters and emoji included.
+- Everything from a `#` to the end of its line is a comment, unless the
+  `#` is in a label. Blank lines, spaces and tabs between words, Windows
+  line ends and a byte order mark make no difference.
+- The boxes are put in rows, from left to right in the order they are
+  written in, four columns apart, starting at `2,1`. A row is full when
+  the next box would reach past column 77, and the next begins two rows
+  under the tallest box of the last. A box is as large as its label
+  with a cell to spare either side. A box is at most 76 columns wide: a
+  label with a longer line is broken into rows by its box, which is as
+  high as that takes.
+- The drawing has the canvas of a new drawing, 400 by 200, and more rows
+  if the boxes need them, up to 10000.
+- What opens is a new drawing, in no file: the status line says `New
+  drawing from shop.txt: 3 shapes` and shows no name. minidraw never
+  writes to the description. `w` asks for a name, and asks before it
+  writes over a file that is there, the description included.
+- Such a drawing has no changes to lose until something in it is
+  changed, so `q` and `o` ask nothing until then.
+- Opening a description from inside the editor is a step for `u` and
+  `U`, like the opening of a drawing: `u` goes back to the drawing that
+  was open, in its file.
+- `minidraw -export txt|ascii FILE [OUT]` takes a description for FILE
+  and writes the picture of its boxes, with no editor in between.
+- A description that cannot be read is refused with the line and what
+  was expected there, in the shell or in the status line, and nothing
+  is opened: `line 5: there is a box "web" on line 2 already`, `line 3:
+  expected "box", found "web"`, `line 1: "api.server" cannot be the
+  name of a box: a name is made of letters, digits, _ and - and begins
+  with a letter or _`. So are a label without its quotes or with no
+  closing quote, anything after the label, a file with nothing but
+  comments, and a box there is no room for on the highest canvas.
+- minidraw tells a drawing from a description by its first word: a file
+  that begins with `minidraw` is a drawing, and any other file is read
+  as a description. No part of the file of a drawing is a description,
+  so a drawing that has lost its first lines is refused and does not
+  open as a new drawing of some of its boxes.
+
+#### Changed
+
+- A file that is neither is said to be neither: `line 1: not a minidraw
+  drawing or a description of one: it begins with neither "minidraw 1"
+  nor "box"`, where it was `not a minidraw drawing: its first line is
+  not "minidraw 1"`. A file whose first word begins with `minidraw` is
+  still told what is wrong with it as a drawing.
+- `-canvas` with a description is refused, as with a drawing, in words
+  of its own: the canvas is that of the drawing made from it.
+- Inside the program, reading a file (`Files.Read`, `file.Disk.Read`)
+  also says whether the drawing was made from a description, and
+  `file.Decode` is where a file is told to be one or the other. The
+  random keys of `TestRandomKeys` open a description among their files.
+
 ### Mouse: a click selects, a drag moves or resizes
 
 The first of the mouse: a click on a shape selects it, dragging it moves
@@ -758,6 +983,53 @@ A canvas to draw on.
 
 As things stand after all of the above.
 
+- The text language has boxes and arrows and nothing else: no styles,
+  no boxes inside boxes, no text. Anything else in a description is an
+  error.
+- An arrow is `->` between two different boxes, once: there is no line
+  without a head, no head at both ends, no label on an arrow, no
+  `a -> b -> c`, and no arrow from a box to itself.
+- A box has to have a line of its own before an arrow can name it; an
+  arrow does not make boxes.
+- The layout of a description is its layers and no more. The boxes of
+  a layer are in the order of the file, whatever they are joined to, so
+  lines cross that need not, and a box is above the middle of the next
+  layer and not above the boxes it points at.
+- There are four rows between two layers and four columns between two
+  boxes however many lines pass there, and an arrow that passes a layer
+  has no place kept for it between the boxes of that layer. A few
+  arrows to a box come out clean. With more arrows than boxes, or many
+  on one box, lines share cells, run through the cell of another
+  line's arrow head or close along a box, and cross each other beside
+  the box they leave together. Where the boxes should be then is for
+  the editor.
+- A layer is as wide as its boxes: five boxes with labels of a dozen
+  letters are wider than a screen of 80 columns, and a picture exported
+  from such a description is as wide.
+- Diagrams go from the top down only.
+- Which way an arrow goes depends on the arrows written before it: the
+  first has the pick of the ways. Changing the order of two arrows can
+  change both, and if they are arrows of one circle, which of its boxes
+  is at the top.
+- Opening a description takes longer the more arrows it has, and the
+  further they go: about a second for a hundred boxes with a hundred
+  and twenty arrows, three seconds for two hundred boxes with three
+  hundred arrows between boxes near each other in the file, and nine
+  if they are between boxes anywhere.
+- A description is only read. What is changed in the drawing made from
+  it does not go back into the description, and opening the description
+  again makes the drawing anew, without those changes; they are kept by
+  saving the drawing under a name of its own.
+- The first save of a drawing made from a description has its name typed
+  in full; none is offered. The status line shows no name and no star
+  until then, as in any drawing with no file.
+- A name in a description takes letters, digits, `_` and `-` only, so
+  `api.server` and `api/v2` are not names. The label can say anything.
+- Any file that does not begin with `minidraw` is read as a
+  description, so a drawing whose first line is damaged is told that it
+  is neither, or what is wrong with it as a description.
+- A drawing made from a description is 400 columns wide whatever
+  `-canvas` says, which is refused with one.
 - An inner box placed in a container's title row has its top edge overwritten
   by the title; leave that row free.
 - Terminals do not agree on how wide every emoji is. minidraw measures as

@@ -1,5 +1,7 @@
 // Package file keeps drawings in files on disk, in the text format of
-// diagram.Encode, and writes the files that drawings are exported to.
+// diagram.Encode, reads the descriptions that drawings are made from, in
+// the language of package lang, and writes the files that drawings are
+// exported to.
 package file
 
 import (
@@ -13,6 +15,7 @@ import (
 	"strings"
 
 	"minidraw/internal/diagram"
+	"minidraw/internal/lang"
 )
 
 // MaxSize is the largest file that is read as a drawing, in bytes. A
@@ -34,31 +37,56 @@ func (Disk) Exists(name string) bool {
 	return err == nil
 }
 
-// Read reads the drawing in the named file. The error is a
-// *diagram.FormatError if the file is there but is not a whole drawing, and
-// fs.ErrNotExist if it is not there.
-func (Disk) Read(name string) (*diagram.Document, error) {
+// Read reads the drawing in the named file, or the drawing that the
+// description in it is of (see Decode, which says what described is). The
+// error is a *diagram.FormatError if the file is there but is neither a
+// whole drawing nor a description, and fs.ErrNotExist if it is not there.
+func (Disk) Read(name string) (doc *diagram.Document, described bool, err error) {
 	path := expand(name)
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, reason(err)
+		return nil, false, reason(err)
 	}
 	if err := checkKind(info); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, reason(err)
+		return nil, false, reason(err)
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
 	if err != nil {
-		return nil, reason(err)
+		return nil, false, reason(err)
 	}
 	if len(data) > MaxSize {
-		return nil, fmt.Errorf("it is larger than %d MB, which no drawing is", MaxSize>>20)
+		return nil, false, fmt.Errorf("it is larger than %d MB, which no drawing is", MaxSize>>20)
 	}
-	return diagram.Decode(data)
+	return Decode(data)
+}
+
+// Decode reads what a file holds, which is one of two things. A file
+// whose first word is "minidraw" is a drawing, as Write left it. Any other
+// file is read as a description of a drawing, written by hand in the
+// language of package lang, and the drawing is made from it; described
+// says that it was. Such a drawing is a new one: the file holds what it
+// was made from and not the drawing, which must never be saved over it.
+//
+// A file with nothing in it is neither, and is refused as a drawing is.
+func Decode(data []byte) (doc *diagram.Document, described bool, err error) {
+	start := bytes.TrimLeft(bytes.TrimPrefix(data, []byte("\ufeff")), " \t\r\n")
+	if len(start) == 0 || bytes.HasPrefix(start, []byte("minidraw")) {
+		doc, err = diagram.Decode(data)
+		return doc, false, err
+	}
+	d, err := lang.Parse(data)
+	if err != nil {
+		return nil, false, err
+	}
+	if doc, err = d.Drawing(); err != nil {
+		return nil, false, err
+	}
+	return doc, true, nil
 }
 
 // Write saves the drawing in the named file, in place of what the file

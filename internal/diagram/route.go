@@ -428,6 +428,7 @@ func (d *Document) behind(l *Line, route []Point) int {
 // yet, only the cells of their ends count.
 func (d *Document) apart(l *Line, on []Point, together, waiting func(*Line) bool) []keep {
 	var out []keep
+	boxes := d.boxesByID()
 	for _, s := range d.shapes {
 		m, ok := s.(*Line)
 		if !ok || m == l || len(m.Points) < 2 || together(m) {
@@ -437,7 +438,7 @@ func (d *Document) apart(l *Line, on []Point, together, waiting func(*Line) bool
 			out = append(out, keep{pts: m.Points})
 		}
 		for e, end := range m.Ends {
-			if b := d.Box(end.Attach.Box); b != nil {
+			if b := boxes[end.Attach.Box]; b != nil {
 				exit := end.Attach.Cell(b).to(end.Attach.Out())
 				out = append(out, keep{[]Point{exit}, costShared})
 				if end.Arrow {

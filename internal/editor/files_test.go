@@ -9,6 +9,7 @@ import (
 
 	"minidraw/internal/diagram"
 	"minidraw/internal/editor"
+	"minidraw/internal/file"
 	"minidraw/internal/input"
 )
 
@@ -31,16 +32,16 @@ func (s *shelf) Exists(name string) bool {
 	return ok
 }
 
-func (s *shelf) Read(name string) (*diagram.Document, error) {
+func (s *shelf) Read(name string) (*diagram.Document, bool, error) {
 	data, ok := s.files[name]
 	if !ok {
-		return nil, fs.ErrNotExist
+		return nil, false, fs.ErrNotExist
 	}
-	doc, err := diagram.Decode([]byte(data))
+	doc, described, err := file.Decode([]byte(data))
 	if err != nil {
 		s.refused++
 	}
-	return doc, err
+	return doc, described, err
 }
 
 func (s *shelf) Write(name string, doc *diagram.Document) error {
@@ -392,12 +393,12 @@ func TestOpeningABrokenFileKeepsTheDrawing(t *testing.T) {
 	files.files["edited.mdr"] = strings.Replace(flowFile, "size 10x5", "size 10", 1)
 	files.files["loose.mdr"] = strings.Replace(flowFile, "to 24,3 on box 2", "to 20,3 on box 2", 1)
 
-	s := startOnShelf(t, files, 160, 18).play(flow + "wflow.mdr<Enter><Right>")
+	s := startOnShelf(t, files, 180, 18).play(flow + "wflow.mdr<Enter><Right>")
 	drawn := s.canvas()
 	for name, want := range map[string]string{
 		"cut.mdr":    "Cannot open cut.mdr: line 9: not written out in full: the file stops here, before its last line, \"end\"",
 		"empty.mdr":  "Cannot open empty.mdr: the file is empty",
-		"notes.txt":  "Cannot open notes.txt: line 1: not a minidraw drawing: its first line is not \"minidraw 1\"",
+		"notes.txt":  "Cannot open notes.txt: line 1: not a minidraw drawing or a description of one: it begins with neither \"minidraw 1\" nor \"box\" nor an arrow",
 		"edited.mdr": "Cannot open edited.mdr: line 5: expected the size of the box as WIDTHxHEIGHT, found \"10\"",
 		"loose.mdr":  "Cannot open loose.mdr: line 7: the end of line 4 is at 20,3, which is not on the border of box 2",
 		"none.mdr":   "Cannot open none.mdr: file does not exist",

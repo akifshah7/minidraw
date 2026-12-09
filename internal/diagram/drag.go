@@ -1,6 +1,9 @@
 package diagram
 
-import "slices"
+import (
+	"maps"
+	"slices"
+)
 
 // Drag is a change to the place or size of shapes that is made in steps and
 // can be taken back: the editor's move and resize. The lines attached to
@@ -398,12 +401,7 @@ func (g *Drag) reset(lines []*Line) {
 // middle of the side otherwise, or as near to that as it can be without
 // taking a cell that another line is attached to.
 func (g *Drag) face(lines []*Line) {
-	type end struct {
-		l *Line
-		e int
-	}
-	var turned []end
-	waiting := map[end]bool{}
+	var turned []lineEnd
 	for _, l := range lines {
 		for e := range l.Ends {
 			a := &l.Ends[e].Attach
@@ -415,38 +413,80 @@ func (g *Drag) face(lines []*Line) {
 			if faces(a.Side, b.Rect, to) {
 				continue
 			}
-			// Rows count double: a cell is about twice as tall as wide.
-			best, room := Dir(0), -1
-			for _, side := range []Dir{a.Side.opposite(), East, West, South, North} {
-				if !faces(side, b.Rect, to) {
-					continue
-				}
-				var free int
-				switch side {
-				case East:
-					free = to.X - b.Rect.Right()
-				case West:
-					free = b.Rect.X - to.Right()
-				case South:
-					free = 2 * (to.Y - b.Rect.Bottom())
-				case North:
-					free = 2 * (b.Rect.Y - to.Bottom())
-				}
-				if free > room {
-					best, room = side, free
-				}
-			}
+			best := facing(b.Rect, to, a.Side.opposite())
 			if best == 0 {
 				continue // the boxes overlap: no side faces the other end
 			}
 			a.Side = best
 			a.Offset = a.length(b) / 2
-			turned = append(turned, end{l, e})
-			waiting[end{l, e}] = true
+			turned = append(turned, lineEnd{l, e})
 		}
 	}
+	g.d.seat(turned, func(m *Line) []Point {
+		if was, ok := g.routes[m]; ok {
+			return was
+		}
+		return m.Points
+	}, g.hint, nil)
+}
+
+// lineEnd names one end of a line.
+type lineEnd struct {
+	l *Line
+	e int
+}
+
+// facing returns the side of box r that faces the area to, or 0 if none
+// does, which is when the two overlap. Of two sides that do, it is the one
+// with more room in front of it, a row counting for two columns since a
+// cell is about twice as tall as wide, and of two with as much room the
+// side first, if it is one of them.
+func facing(r, to Rect, first Dir) Dir {
+	best, room := Dir(0), -1
+	for _, side := range []Dir{first, East, West, South, North} {
+		if !faces(side, r, to) {
+			continue
+		}
+		var free int
+		switch side {
+		case East:
+			free = to.X - r.Right()
+		case West:
+			free = r.X - to.Right()
+		case South:
+			free = 2 * (to.Y - r.Bottom())
+		case North:
+			free = 2 * (r.Y - to.Bottom())
+		}
+		if free > room {
+			best, room = side, free
+		}
+	}
+	return best
+}
+
+// seat gives each of the ends in turned, which has just been put on a side
+// of its box, its cell on that side: level with the other end where that
+// is between the corners of the side, and in the middle of the side
+// otherwise, or as near to that as it can be without taking a cell that
+// another line is attached to. Two ends of one line on sides that face
+// each other go where the line between them is straight, if the sides
+// have a row or column in common.
+//
+// routeOf is the route to go by for which way another line leaves its
+// box, and hint the route of a line of turned whose other end is free,
+// which says where that end is. busy is nil, or holds the cells of the
+// borders that are not to be taken: every one that a line is attached to,
+// and whatever others there are reasons to pass over. With those given,
+// the only lines looked at are the ones on the boxes of turned, for which
+// way they go.
+func (d *Document) seat(turned []lineEnd, routeOf, hint func(*Line) []Point, busy map[Point]bool) {
 	if len(turned) == 0 {
 		return
+	}
+	waiting := map[lineEnd]bool{}
+	for _, t := range turned {
+		waiting[t] = true
 	}
 
 	// The cells that lines are attached to, without the ends still to be
@@ -458,17 +498,16 @@ func (g *Drag) face(lines []*Line) {
 		box ID
 		dir Dir
 	}
-	taken, lean := map[Point]bool{}, map[side]int{}
+	taken, lean := maps.Clone(busy), map[side]int{}
+	if taken == nil {
+		taken = map[Point]bool{}
+	}
 	take := func(m *Line, e int) {
 		a := m.Ends[e].Attach
-		b := g.d.Box(a.Box)
+		b := d.Box(a.Box)
 		at := a.Cell(b)
 		taken[at] = true
-		pts := m.Points
-		if was, ok := g.routes[m]; ok {
-			pts = was
-		}
-		to := g.d.toward(m, e, pts)
+		to := d.toward(m, e, routeOf(m))
 		switch upright := a.Side == North || a.Side == South; {
 		case a.Inside:
 		case upright && to.X > at.X, !upright && to.Y > at.Y:
@@ -477,10 +516,17 @@ func (g *Drag) face(lines []*Line) {
 			lean[side{a.Box, a.Side}]--
 		}
 	}
-	for _, s := range g.d.shapes {
+	mine := map[ID]bool{}
+	for _, t := range turned {
+		mine[t.l.Ends[t.e].Attach.Box] = true
+	}
+	for _, s := range d.shapes {
 		if m, ok := s.(*Line); ok {
 			for e, at := range m.Ends {
-				if g.d.Box(at.Attach.Box) != nil && !waiting[end{m, e}] {
+				if busy != nil && !mine[at.Attach.Box] {
+					continue
+				}
+				if d.Box(at.Attach.Box) != nil && !waiting[lineEnd{m, e}] {
 					take(m, e)
 				}
 			}
@@ -491,7 +537,7 @@ func (g *Drag) face(lines []*Line) {
 			continue // given a cell along with its other end
 		}
 		a := &t.l.Ends[t.e].Attach
-		b := g.d.Box(a.Box)
+		b := d.Box(a.Box)
 		n := a.length(b)
 		lo, hi := span(n, n/2)
 		upright := a.Side == North || a.Side == South
@@ -503,9 +549,9 @@ func (g *Drag) face(lines []*Line) {
 		// Both ends of a line that have turned to face each other go
 		// where the line between them is straight, if their sides have a
 		// row or column in common.
-		far := end{t.l, 1 - t.e}
+		far := lineEnd{t.l, 1 - t.e}
 		fa := &far.l.Ends[far.e].Attach
-		if fb := g.d.Box(fa.Box); waiting[far] && fa.Side == a.Side.opposite() {
+		if fb := d.Box(fa.Box); waiting[far] && fa.Side == a.Side.opposite() {
 			fn := fa.length(fb)
 			flo, fhi := span(fn, fn/2)
 			fbase := fb.Rect.Y
@@ -539,8 +585,8 @@ func (g *Drag) face(lines []*Line) {
 		}
 
 		// Where the other end is, along this side.
-		other := g.d.toward(t.l, t.e, g.hint(t.l))
-		if fb := g.d.Box(fa.Box); fb != nil {
+		other := d.toward(t.l, t.e, hint(t.l))
+		if fb := d.Box(fa.Box); fb != nil {
 			p := fa.Cell(fb)
 			other = Rect{X: p.X, Y: p.Y, W: 1, H: 1}
 		}

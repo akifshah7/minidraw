@@ -786,3 +786,157 @@ end
 		t.Errorf("moved, the file holds (%v):\n%s\nwant:\n%s", err, file, moved)
 	}
 }
+
+// A file that holds a diagram written in the text language opens as a new
+// drawing of its boxes. The file is left as it was written: the drawing is
+// saved under a name of its own, and is exported without being saved at
+// all.
+func TestOpensADescription(t *testing.T) {
+	dir := t.TempDir()
+	const text = "# the shop\nbox web \"Web shop\"\nbox api \"API\\nserver\"\n\nbox db   # labelled with its name\n\nweb -> api\napi -> db\n"
+	if err := os.WriteFile(filepath.Join(dir, "shop.txt"), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	picture := strings.Join([]string{
+		"",
+		"  ┌──────────┐",
+		"  │ Web shop │",
+		"  └────┬─────┘",
+		"       │",
+		"       │",
+		"       │",
+		"       ▼",
+		"   ┌────────┐",
+		"   │  API   │",
+		"   │ server │",
+		"   └───┬────┘",
+		"       │",
+		"       │",
+		"       │",
+		"       ▼",
+		"     ┌────┐",
+		"     │ db │",
+		"     └────┘",
+		"",
+	}, "\n")
+
+	stdout, stderr, code := runProgramIn(t, dir, "-size", "60x20", "-play", "", "shop.txt")
+	if want := picture + " NORMAL  2,1 │ New drawing from shop.txt: 5 shapes\n"; code != 0 || stderr != "" || stdout != want {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)
+	}
+
+	// w asks for a name, and the description is not the file it writes.
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "60x20", "-play", "wshop.mdr<Enter>", "shop.txt")
+	if want := picture + " NORMAL  2,1  shop.mdr │ Saved shop.mdr: 5 shapes\n"; code != 0 || stderr != "" || stdout != want {
+		t.Errorf("saving: exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)
+	}
+	const saved = "minidraw 1\ncanvas 400x200\n\n" +
+		"box 1 at 2,1 size 12x3 label \"Web shop\"\n" +
+		"box 2 at 3,8 size 10x4 label \"API\\nserver\"\n" +
+		"box 3 at 5,16 size 6x3 label \"db\"\n" +
+		"line 4 from 7,3 on box 1 to 7,8 on box 2 arrow\n" +
+		"line 5 from 7,11 on box 2 to 7,16 on box 3 arrow\nend\n"
+	if got := read("shop.mdr"); got != saved {
+		t.Errorf("shop.mdr holds:\n%s\nwant:\n%s", got, saved)
+	}
+	stdout, _, _ = runProgramIn(t, dir, "-size", "60x20", "-play", "", "shop.mdr")
+	if got := canvasRows(stdout) + "\n"; got != picture {
+		t.Errorf("shop.mdr opens as:\n%s\nwant:\n%s", got, picture)
+	}
+	// Under the name of the description it asks first.
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "80x7", "-play", "wshop.txt<Enter>", "shop.txt")
+	if want := " SAVE  2,1 │ shop.txt is already there. Overwrite it?  y overwrite\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf("saving over the description: exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+
+	// Straight to a picture, with no editor in between.
+	const ascii = `+----------+
+| Web shop |
++----+-----+
+     |
+     |
+     |
+     v
+ +--------+
+ |  API   |
+ | server |
+ +---+----+
+     |
+     |
+     |
+     v
+   +----+
+   | db |
+   +----+
+`
+	stdout, stderr, code = runProgramIn(t, dir, "-export", "ascii", "shop.txt")
+	if code != 0 || stderr != "" || stdout != ascii {
+		t.Errorf("-export ascii: exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, ascii)
+	}
+	stdout, stderr, code = runProgramIn(t, dir, "-export", "txt", "shop.txt", "shop.out")
+	if want := strings.TrimSpace(strings.ReplaceAll(picture, "\n  ", "\n")) + "\n"; code != 0 || stderr != "" || stdout != "" || read("shop.out") != want {
+		t.Errorf("-export txt: exit %d, stderr %q, stdout %q, shop.out:\n%s\nwant:\n%s", code, stderr, stdout, read("shop.out"), want)
+	}
+	_, stderr, code = runProgramIn(t, dir, "-export", "txt", "shop.txt", "./shop.txt")
+	if code != 2 || !strings.Contains(stderr, "export it to another file") {
+		t.Errorf("-export over the description: exit %d, stderr %q", code, stderr)
+	}
+
+	// The canvas is not the description's to have, nor the command
+	// line's to give.
+	_, stderr, code = runProgramIn(t, dir, "-canvas", "100x50", "-play", "", "shop.txt")
+	if want := "minidraw: -canvas is for a new drawing that is empty: the one made from the description in shop.txt has a canvas of 400x200\n"; code != 2 || stderr != want {
+		t.Errorf("-canvas: exit %d, stderr %q, want %q", code, stderr, want)
+	}
+
+	if got := read("shop.txt"); got != text {
+		t.Errorf("the description was changed:\n%s", got)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 3 {
+		t.Errorf("the folder holds %d files, want the description, shop.mdr and shop.out", len(entries))
+	}
+}
+
+// A description with a mistake in it is not opened and not exported: the
+// error names the line, in one line, and nothing is written.
+func TestRefusesABrokenDescription(t *testing.T) {
+	dir := t.TempDir()
+	tests := []struct {
+		name, content, mention string
+	}{
+		{"twice.txt", "box a\nbox b\nbox a \"again\"\n", `line 3: there is a box "a" on line 1 already`},
+		{"arrow.txt", "box a\nbox b\na -> c\n", `line 3: there is no box "c": a box that an arrow names has a line of its own, box c`},
+		{"joined.txt", "box a\nbox b\na->b\n", `line 3: "a->b" is one word: an arrow has a space on either side of it, as in  web -> api`},
+		{"back.txt", "box a\nbox b\na <- b\n", `line 3: expected a box (box NAME) or an arrow (NAME -> NAME), found "a"`},
+		{"name.txt", "box api.server\n", `line 1: "api.server" cannot be the name of a box: a name is made of letters, digits, _ and - and begins with a letter or _`},
+		{"label.txt", "box a \"A\n", `line 1: the text that starts with "A has no closing "`},
+		{"comments.txt", "# to do\n", "a description with no box in it"},
+		{"headless.mdr", strings.TrimPrefix(joinedFile, "minidraw 1\n"), `line 1: not a minidraw drawing or a description of one: it begins with neither "minidraw 1" nor "box" nor an arrow`},
+	}
+	for _, tt := range tests {
+		name := filepath.Join(dir, tt.name)
+		if err := os.WriteFile(name, []byte(tt.content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"-play", "tx<Esc>wout.mdr<Enter>", tt.name}, {"-export", "txt", tt.name, "out.txt"}} {
+			stdout, stderr, code := runProgramIn(t, dir, args...)
+			if want := "minidraw: cannot open " + tt.name + ": " + tt.mention; code != 1 || stdout != "" || !strings.HasPrefix(stderr, want) || strings.Count(stderr, "\n") != 1 {
+				t.Errorf("%q: exit %d, stdout %q, stderr %q; want exit 1 and one line that starts with %q", args, code, stdout, stderr, want)
+			}
+		}
+		if now, _ := os.ReadFile(name); string(now) != tt.content {
+			t.Errorf("%s was changed:\n%s", tt.name, now)
+		}
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != len(tests) {
+		t.Errorf("the folder holds %d files, want the %d that were refused and nothing written", len(entries), len(tests))
+	}
+}

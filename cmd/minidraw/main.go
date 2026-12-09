@@ -44,7 +44,10 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 		fmt.Fprintln(stderr, "       minidraw -export FORMAT FILE [OUT]")
 		fs.PrintDefaults()
 		fmt.Fprintln(stderr, "\nFILE is the drawing to open. If there is no such file yet, it is the name")
-		fmt.Fprintln(stderr, "that a new drawing is saved under.")
+		fmt.Fprintln(stderr, "that a new drawing is saved under. FILE can also be a diagram written as")
+		fmt.Fprintln(stderr, "text, a line such as  box api \"API server\"  for each box and one such as")
+		fmt.Fprintln(stderr, "web -> api  for each arrow: it opens as a new drawing of those boxes and")
+		fmt.Fprintln(stderr, "arrows, and is itself left as it is.")
 		fmt.Fprintln(stderr, "\nWith -export, OUT is the file to write, in place of what it held. Without")
 		fmt.Fprintln(stderr, "OUT, or with - for it, the text goes to the standard output.")
 		fmt.Fprintln(stderr, "\nIn a -play script ordinary characters are typed as they stand and other keys")
@@ -100,14 +103,18 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 	ed := editor.New(diagram.New(cw, ch), w, h)
 	if name != "" {
 		// A file that is there is opened or, if it is not a whole
-		// drawing, refused here, before the screen is taken over. It is
-		// never taken for an empty one.
+		// drawing or a description of one, refused here, before the
+		// screen is taken over. It is never taken for an empty one.
 		switch err := ed.Open(name); {
 		case errors.Is(err, os.ErrNotExist):
 			ed.NewFile(name)
 		case err != nil:
 			fmt.Fprintf(stderr, "minidraw: cannot open %s: %v\n", name, err)
 			return exitFailure
+		case canvasGiven && ed.File() == "":
+			// Opened, and in no file: made from a description.
+			b := ed.Doc().Bounds()
+			return usage("-canvas is for a new drawing that is empty: the one made from the description in %s has a canvas of %dx%d", name, b.W, b.H)
 		case canvasGiven:
 			b := ed.Doc().Bounds()
 			return usage("-canvas is for a new drawing: %s has its own canvas, %dx%d", name, b.W, b.H)
@@ -140,9 +147,10 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 	return 0
 }
 
-// exportFile writes the drawing in the file args[0] as text, to the file
-// args[1] or to the standard output. It needs no terminal. A file that is
-// not a whole drawing is refused, and then nothing is written.
+// exportFile writes the drawing in the file args[0], or the one that the
+// description in it is of, as text, to the file args[1] or to the standard
+// output. It needs no terminal. A file that is neither a whole drawing nor
+// a description is refused, and then nothing is written.
 func exportFile(format string, args []string, stdout, stderr *os.File, usage func(string, ...any) int) int {
 	if format != "txt" && format != "ascii" {
 		return usage("-export: %q is not a format (they are txt, for text as it looks on screen, and ascii)", format)
@@ -162,7 +170,7 @@ func exportFile(format string, args []string, stdout, stderr *os.File, usage fun
 	if out != "" && disk.Same(name, out) {
 		return usage("%s is the drawing itself: export it to another file", out)
 	}
-	doc, err := disk.Read(name)
+	doc, _, err := disk.Read(name)
 	if err != nil {
 		fmt.Fprintf(stderr, "minidraw: cannot open %s: %v\n", name, err)
 		return exitFailure

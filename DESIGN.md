@@ -12,7 +12,8 @@ Each layer only knows about the ones above it in this table.
 | --- | --- |
 | `internal/cells` | How text takes up cells: which code points make one character as it is seen (`Next`), whether it is one cell wide or two, and which text can be shown at all (`Check`). |
 | `internal/diagram` | The drawing: a `Document` (canvas size, shapes in drawing order) holding `Box`, `Line` and `Text`, the changes that can be made to them (move, resize, which one is at a cell), the groups they are in and what is locked, a `Raster` that turns shapes into character cells, the text a drawing is kept as in a file (`Encode`, `Decode`), the picture of it in plain text (`PlainText`), and a `Snapshot` of it to go back to. |
-| `internal/file` | Files on disk: reads a drawing from a file and writes one, or the text of an export, so that the file is never left half-written. |
+| `internal/lang` | The text language a diagram can be written in: `Parse` reads a description (its boxes, by name, and the arrows between them), and `Description.Drawing` makes the `Document` it is of, with the boxes in layers that follow the arrows. |
+| `internal/file` | Files on disk: reads a drawing from a file, or makes one from the description in it (`Decode` tells which the file is), and writes a drawing, or the text of an export, so that the file is never left half-written. |
 | `internal/input` | Keys and what the mouse does: the `Key` type, a `Decoder` from terminal bytes to keys, and the script notation used to drive the editor without a keyboard. |
 | `internal/term` | The screen: a `Screen` grid of styled cells, a `Painter` that writes the escape codes to bring a terminal in line with a `Screen`, and raw mode. |
 | `internal/vt` | A small terminal emulator. It reads what the painter writes and keeps the resulting screen, so the screen can be read back as text. |
@@ -335,6 +336,11 @@ stays on the side it is on for as long as that side faces the other end of
 the line, and the line is routed again from there. A line
 with an end attached is what is meant by a connector; it is still a `Line`,
 and nothing else tells the two apart.
+
+A connector is drawn, as a line from one box to another. It can also be
+made between two boxes with no line drawn (`Document.Connect`), which
+finds it its sides and its route; that is what the arrows of a
+description are (see Diagrams as text).
 
 ### What is attached
 
@@ -1426,6 +1432,8 @@ the file's name is in the status line.
 - Opening replaces the drawing only once the file has been read. A file
   that is refused, or `Esc` at the name, leaves everything as it was, the
   unsaved changes included.
+- A file that holds a description opens as a new drawing made from it,
+  which has no file; see Diagrams as text.
 - Opening lets go of the selection and puts the cursor on the top left
   corner of the drawing. The view starts at the corner of the canvas if the
   whole drawing shows from there, as it did when the drawing was begun, and
@@ -1438,6 +1446,270 @@ so a file that is refused leaves the reason in the shell and exit status 1.
 If there is no such file, the name is the one a new drawing will be saved
 under, and nothing is written until it is. `-canvas` sizes a new drawing; a
 file has its own canvas, and giving both is an error.
+
+## Diagrams as text
+
+A diagram can be written as text and opened as a drawing. The text is a
+*description*: it says what is in the diagram, which is boxes, each with
+a name and a label, and arrows from one box to another. Where the boxes
+go is worked out from the arrows: in layers from the top down, each box
+below the boxes that point at it.
+
+    # the shop
+    box web  "Web shop"
+    box api  "API\nserver"
+    box db
+
+    web -> api
+    api -> db
+
+    box NAME ["LABEL"]
+    NAME -> NAME
+
+### Two kinds of file
+
+A description is not another way of writing a drawing. A drawing says
+where everything is and is written by minidraw, every time it is saved; a
+description says where nothing is and is written by hand. So they are two
+kinds of file, read by two readers (`diagram.Decode`, `lang.Parse`), and
+a description is only ever read.
+
+- **Which is which** is said by the file, not by its name: a file whose
+  first word is `minidraw` is a drawing, and any other file is read as a
+  description (`file.Decode`). A drawing has that word on its first line
+  whatever its format, so no option, ending or first line is asked of a
+  file written by hand. A name is used as it is typed everywhere else,
+  and an ending would be one more thing to get wrong.
+- **A name begins with a letter or `_`**, not with a digit. The lines of
+  a drawing begin with `box` too, with the number of the box after it,
+  so no line of a drawing can be read as a statement. A drawing that has
+  lost its first line is refused, not opened as a new drawing of the
+  boxes left in it; `TestDecodeTellsADrawingFromADescription` cuts a
+  drawing at every byte and reads both halves.
+- **Read whole or not at all**, like a drawing, with the same kind of
+  error (`FormatError`: the line, what was expected, what was found). A
+  word it does not know, a name used twice, a label without its quotes
+  and a second label are errors, not something passed over. The first
+  statement is looked at before anything else: if it is neither a box
+  nor an arrow, some other file is said to be neither a drawing nor a
+  description, and not a description with a mistake in it.
+- **Comments are allowed** here, from a `#` to the end of the line, where
+  a drawing has none. A comment in a drawing would be gone at the next
+  save; a description is never saved.
+- **A label is written as in a drawing**, by the same code
+  (`diagram.Unquote`), and may hold what any label may (`CheckContent`).
+  With no label the box shows its name; `""` is a box that shows
+  nothing.
+- **Words are broken at spaces and nowhere else.** A line is its words
+  and quoted strings, with spaces or tabs between them, and no
+  character ends a word by itself. That is what lets a name have a `-`
+  in it, as the names of services do (`order-service`, `auth-gw`). An
+  arrow is a word of its own between two names, `web -> order-service`;
+  `web->order-service` is one word, which is neither a name nor an
+  arrow, and the error says that the spaces are missing.
+- **Names** are letters, in any script, digits, `_` and `-`, and begin
+  with a letter or `_`. So nothing that begins with `-` is a name, and
+  `->` and its like stay free to be words of the language; `.` and `>`
+  are in no name, and `box` is not one. Allowing more later breaks no
+  file; taking it back would. A name is also something a box can show,
+  since it is the label where none is given.
+
+- **An arrow names boxes that are there.** `web -> api` is a line from
+  the box `web` to the box `api`, and both have a line of their own
+  somewhere in the file, before the arrow or after it. A name that no
+  box has is an error and not a new box: the commonest mistake in such
+  a file is a name typed wrong, and it would otherwise show as one box
+  too many, somewhere in the drawing. The boxes are looked up when the
+  whole file has been read, as the boxes of a drawing's lines are.
+- **An arrow is as little as it can be**: one head, on the second box,
+  between two different boxes, once. `a -> a`, the same arrow twice,
+  `a -> b -> c`, `<-`, `--` and a label after an arrow are all errors,
+  which leaves every one of them free to mean something later.
+  `a -> b` and `b -> a` are two arrows and two lines.
+
+`Parse` gives a `Description`: the boxes in the order of the file, each
+with its name, its label and its line, and the arrows in theirs, each
+with the names of its two boxes. It knows nothing of cells or canvases.
+A name is in the description only. The drawing has no use for it, and
+its file no word for it: an arrow becomes a line that is attached to
+two boxes by their numbers, like any other, so a drawing made from a
+description is format 1.
+
+### Where the boxes go
+
+`Description.Drawing` makes the drawing, through the same `AddBox` the
+editor draws with. Nothing in a description says where a box is, so it
+is worked out from the arrows (`layout.go`): the boxes are in *layers*,
+rows across the drawing that follow each other down, and a box is below
+every box that points at it.
+
+- **The layer of a box** is 0 if no arrow points at it, and otherwise
+  one more than the lowest of the boxes that point at it
+  (`Description.layers`). That is the longest way of arrows down to the
+  box, so every arrow points down, whatever it has to pass, and no box
+  is further down than its arrows put it: it has a box that points at
+  it in the layer right above.
+- **A circle** of arrows, `a -> b`, `b -> c`, `c -> a`, cannot have
+  every arrow point down. The one that points up is the arrow that
+  closes the circle: the arrows are taken in the order of the file, and
+  one counts unless the arrows that counted before it already lead from
+  the box it goes to back to the box it comes from. An arrow that does
+  not count puts no box under another, and always points up, since its
+  second box is somewhere above its first. So which arrow of a circle
+  points up is not found by a search that could have gone another way,
+  but said by the file: the one written last. `a -> b` with `b -> a`
+  is the smallest circle, and the second of them points up.
+- **A box with no arrows** is in layer 0, since nothing points at it,
+  and a description with no arrows is one layer.
+- **In a layer** the boxes are a row from left to right, in the order
+  of the file, with four columns between two of them. Nothing is done
+  about lines that cross: that is the order of the boxes in a layer,
+  and is still to come.
+- **Down the drawing** the first layer begins on row 1 and each of the
+  others four rows under the tallest box of the one before. Four rows
+  are what lines between two layers need: the row beside each layer is
+  where the arrows that end on its boxes have their heads, and the two
+  in between are for two lines to run along, each in a row of its own.
+- **Across the drawing** the widest layer begins at column 2, and every
+  other layer has its middle where that one has. A box with one box
+  under it is then right above it, with a straight line down, and a box
+  with three is above the second of them. It is the least that makes a
+  tree look like one; putting a box above the boxes it points at,
+  wherever those are in their layer, belongs with the order in a layer.
+- **A layer is as wide as its boxes.** The canvas is 400 columns, and a
+  row of boxes may be as long as that, less the margin either side: a
+  layer of five boxes is wider than a screen of 80 columns, and the
+  view scrolls. A row that was folded at 80 columns, as the rows were
+  before there were layers, would put half of a layer under the other
+  half, where it reads as the next layer. Only a layer too wide for the
+  canvas is folded, and its second row begins where its first does, as
+  far under it as the next layer is under that.
+- **A box** is its label with a cell to spare either side: the longest
+  line and four columns wide, the lines and two rows high. It is at
+  most 76 columns wide, what a screen of 80 shows whole. A label with a
+  line longer than the inside of that is broken into rows by the box,
+  as in any box (see Labels), and the box is as high as the rows that
+  makes. The size is asked of `LabelLayout`, so it cannot differ from
+  what the box will show.
+
+The canvas is that of a new drawing, 400 by 200, and as many rows more
+as the layers need, up to the 10000 a canvas can have. A box that would
+be below that is an error on its line: some 1400 boxes in a row, each
+pointing at the next, are as many as there is room for.
+
+`check` in the tests of the package says what a drawing made from a
+description has to be: the boxes of the description in order, each on
+the canvas and showing its whole label; every arrow from a box to one
+below it, or up if it closes a circle; the boxes of each layer in a row,
+one after the other, the layers one under the other and each in the
+middle of the widest; then a line for each arrow, attached to its two
+boxes with a head on the second, in a drawing that saves and opens
+again. It works the layers out a second way (`layersOf`), by going over
+the arrows until no box has to move down. `TestRandomDescriptions`,
+`TestParseSurvivesDamage` and `FuzzParse` hold every drawing they make
+to that.
+
+### Where the arrows go
+
+The boxes are placed first, and stay there. Then each arrow becomes a
+connector between its two boxes (`Document.Connect`): a `Line` attached
+at both ends, the same thing that drawing a line from one box to
+another in the editor leaves, so that it follows its boxes from then
+on, is saved in the file like any line, and is routed by the same code
+(see Connectors). `Connect` knows nothing of layers. An arrow from a
+box to the one right under it is a straight line down because that is
+the best route there is, and one to a box further along the next layer
+leaves through a side and comes in from above, with one corner, where
+that way is clear.
+
+What a line drawn by hand has and an arrow has not is a place on each
+box. `Connect` finds one by trying:
+
+- **Every side with every side**, but for a side that looks straight
+  away from the other box. For each pair the two ends are given their
+  cells as the ends of a line that changes sides are (`seat`, which
+  `Drag.face` uses as well): where the line is straight if the sides
+  have a row or column in common, in the middle of the side otherwise,
+  and off the cells that are busy.
+- **The best route wins**, as `course.score` counts routes. So two
+  boxes side by side are joined straight across, two that lie up or
+  down and to the side of each other by a line with one corner if the
+  way is clear, and a box behind another by a line out through the top
+  or the bottom and round, which is two corners where going out
+  sideways would be four.
+- **A busy cell costs** as much as three corners (`costSeat`): a cell
+  of a border that another line is attached to, or one with another
+  line running past right outside it, where this line would leave its
+  box and have its head. A box three rows high has one cell on its left
+  and one on its right, so the second line on that side goes out
+  through the top or the bottom instead, and an arrow back, `b -> a`
+  after `a -> b`, is a line of its own round the first.
+- **Fewest tries.** The pairs are tried in the order of the least each
+  could cost, its length and the corners its sides need with nothing in
+  the way, and no further than the first that could not beat the best
+  route found. Two boxes side by side take one search.
+
+`Connect` changes no line that is there: the new one keeps apart from
+the others, as a line routed during a move does (`Document.apart`).
+What an arrow gets therefore depends on the arrows before it, and
+`Drawing` puts them in this order:
+
+1. the arrows that are straight lines (`Document.ConnectStraight`), in
+   the order of the file. Otherwise an arrow that has to go round could
+   take a cell on the side of a box that a straight arrow, written
+   after it, needs: a narrow box has two or three on its lower side,
+   for the line down to the box under it and the line back up;
+2. the others, in the order of the file, so that of two that want the
+   same way the one written first has it. It is the rule the editor
+   has for the lines of one move.
+
+Nothing here moves a box or makes room, and that is the limit of it.
+Two layers have two rows between them for lines to run along, two boxes
+of a layer four columns, and a box as many cells on a side as it is
+long. An arrow that passes a layer goes between two of its boxes, where
+it finds a way, and has no place kept for it there. When more lines
+want to pass than there is room for, they share cells, run through the
+cell of another's head or close along a box, as the lines of a crowded
+drawing do in the editor.
+
+Routing is also what takes time. Twelve boxes and fifteen arrows open
+in a few hundredths of a second, sixty boxes and eighty arrows in a
+quarter of a second, and a hundred boxes with a hundred and twenty
+arrows in about a second. A search looks at every box and every line
+for what a cell costs, so the time goes up faster than the number of
+arrows: two hundred boxes with three hundred arrows take three seconds
+if the arrows are between boxes near each other in the file, and nine
+if they are between boxes anywhere. The layers themselves take no time
+to speak of: a thousand boxes and their arrows are put in layers in a
+few thousandths of a second.
+
+### Opening one
+
+`file.Decode` returns the drawing and whether it was `described`, and
+`Files.Read` passes that on. Everything that opens a file goes through
+it, so a description is opened from the command line, by `o`, by
+`-play` and by `-export`, which makes a picture from it without an
+editor.
+
+In the editor a described drawing is a new drawing that happens to have
+shapes in it (`Editor.Open`):
+
+- **It has no file.** The file that was named holds the description, and
+  a save there would put a drawing in its place and lose it. So `w` asks
+  for a name, as in any drawing that has none, and a name that is the
+  description's is asked about like any file the drawing did not come
+  from.
+- **It has nothing to lose.** What it is compared with to see whether it
+  has changes (`filing.saved`) is the drawing as it was made, not an
+  empty one: quitting asks only once something was changed, since until
+  then the description makes the same drawing again.
+- **Opening it is a step** for undo like the opening of a drawing, back
+  to the drawing that was open, in its file.
+
+Nothing goes back from the drawing to the description. What is changed
+in the editor is kept by saving the drawing under a name of its own,
+and the description opened again makes the drawing as it was first
+made.
 
 ## Undo and redo
 

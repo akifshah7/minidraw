@@ -16,8 +16,10 @@ import (
 // Files is where the editor keeps drawings, by name. The errors say what
 // went wrong without the name, which the editor puts in front.
 type Files interface {
-	// Read returns the drawing kept under name.
-	Read(name string) (*diagram.Document, error)
+	// Read returns the drawing kept under name. described says that what
+	// is kept there is not the drawing but a description that it was made
+	// from (see file.Decode), which the drawing must not be saved over.
+	Read(name string) (doc *diagram.Document, described bool, err error)
 	// Write keeps doc under name, in place of what was there.
 	Write(name string, doc *diagram.Document) error
 	// Exists reports whether something is kept under name.
@@ -94,13 +96,22 @@ func (e *Editor) Modified() bool { return !bytes.Equal(e.doc.Encode(), e.saved) 
 // Open makes the drawing in the named file the one being edited. If the
 // file cannot be read as a drawing, the error says why and the drawing
 // being edited stays as it is.
+//
+// A file that holds a description of a drawing opens as a new drawing,
+// made from it, that has no file yet: its first save asks for a name, and
+// asks again before it writes over the description. It has no changes to
+// lose until something in it is changed, since it can be made again.
 func (e *Editor) Open(name string) error {
-	doc, err := e.files.Read(name)
+	doc, described, err := e.files.Read(name)
 	if err != nil {
 		return err
 	}
 	e.doc = doc
 	e.filing = &filing{file: name, onDisk: true, saved: doc.Encode()}
+	if described {
+		// The file holds what the drawing was made from, not the drawing.
+		e.filing = &filing{saved: doc.Encode()}
+	}
 	e.mode, e.typing, e.grab, e.prompt, e.after, e.exp = Normal, typing{}, grab{}, prompt{}, nothing, export{}
 	e.deselect()
 
@@ -123,6 +134,9 @@ func (e *Editor) Open(name string) error {
 	}
 	e.view = e.follow(e.home)
 	e.msg = fmt.Sprintf("Opened %s: %s", shownName(name), shapeCount(doc))
+	if described {
+		e.msg = fmt.Sprintf("New drawing from %s: %s", shownName(name), shapeCount(doc))
+	}
 	if len(e.hist.steps) > 0 {
 		// Opened from inside the editor, which undo takes back like any
 		// other change: the drawing that was open is the step before. It

@@ -2,11 +2,12 @@
 
 A diagram editor that runs in the terminal: boxes, lines, arrows and text on a canvas you move around in, saved to files and exported as plain text (SVG is planned).
 
-So far it is a canvas to draw on: boxes with labels, lines and arrows that join where they meet and stay attached to the boxes they connect, and free text, all of which can be selected, moved, resized, edited and deleted afterwards, grouped so that several act as one, and locked against changes, and every change can be undone and redone. A drawing is saved to a file that is plain text and opened again exactly as it was, and exported as a picture in plain text, with box-drawing characters or in ASCII. There is no SVG export yet. [FEATURES.md](FEATURES.md) lists what is done and what is planned; [DESIGN.md](DESIGN.md) explains how it is built; [CHANGELOG.md](CHANGELOG.md) records what changed.
+So far it is a canvas to draw on: boxes with labels, lines and arrows that join where they meet and stay attached to the boxes they connect, and free text, all of which can be selected, moved, resized, edited and deleted afterwards, grouped so that several act as one, and locked against changes, and every change can be undone and redone. A drawing is saved to a file that is plain text and opened again exactly as it was, and exported as a picture in plain text, with box-drawing characters or in ASCII. A diagram can also be written down as text, a line for each box and for each arrow between two boxes, and opened as a drawing; where the boxes go is not worked out yet, they are put in rows. There is no SVG export yet. [FEATURES.md](FEATURES.md) lists what is done and what is planned; [DESIGN.md](DESIGN.md) explains how it is built; [CHANGELOG.md](CHANGELOG.md) records what changed.
 
     go build -o bin/minidraw ./cmd/minidraw
     ./bin/minidraw                 # a new drawing
     ./bin/minidraw network.mdr     # open that drawing, or start it if there is no such file yet
+    ./bin/minidraw shop.txt        # open a diagram written as text, as a new drawing
     ./bin/minidraw -export txt network.mdr network.txt   # write it out as text, with no screen
 
 ## Keys
@@ -44,7 +45,7 @@ So far it is a canvas to draw on: boxes with labels, lines and arrows that join 
 | `Esc` | Cancel the shape being placed, finish typing, or let go of the selection. |
 | `w` or `Ctrl+S` | Save the drawing to its file. If it has none yet, type a name and press `Enter`. |
 | `W` | Save under another name, which is the drawing's file from then on. The name starts as the one it has; `Ctrl+U` clears it. |
-| `o` or `Ctrl+O` | Open another drawing: type its name and press `Enter`. Asks first if this one has changes that are not saved. |
+| `o` or `Ctrl+O` | Open another drawing, or a diagram written as text: type its name and press `Enter`. Asks first if this one has changes that are not saved. |
 | `E` | Export the drawing as text, or the selection if there is one: `t` for text as it looks on screen or `a` for ASCII, then type the name of the file and press `Enter`. |
 | `q` or `Ctrl+C` | Quit. Asks first if there are changes that are not saved: `y` quits without them, `w` saves and then quits, any other key stays. |
 
@@ -215,6 +216,107 @@ A file that is not a whole drawing is not opened. If it was cut short, has a lin
 The files can be edited by hand. Blank lines, extra spaces between words or at the ends of lines, and Windows line ends make no difference; the next save writes the file the way minidraw writes it. Anything minidraw does not know is an error, not something it skips, since it would be gone at the next save.
 
 When a drawing is opened the cursor is on its top left corner. The view starts at the corner of the canvas if the whole drawing can be seen from there, and at the drawing otherwise.
+
+## Diagrams written as text
+
+A diagram can be written down instead of drawn: a text file that says what is in it, which minidraw opens as a drawing. It is a small language, with boxes and arrows between them so far. It says what is joined to what, and nothing about where the boxes go: minidraw works that out from the arrows, and puts each box below the boxes that point at it.
+
+    # the shop
+    box web  "Web shop"
+    box api  "API\nserver"
+    box db                  # shows its name
+    box order-service
+
+    web -> api
+    api -> db
+    api -> order-service
+    order-service -> web
+
+Saved as `shop.txt`, `./bin/minidraw shop.txt` opens it as
+
+             ┌──────────┐
+             │ Web shop │◄────────┐
+             └────┬─────┘         │
+                  │               │
+                  │               │
+                  │               │
+                  ▼               │
+              ┌────────┐          │
+              │  API   │          │
+         ┌────┤ server │          │
+         │    └────┬───┘          │
+         │         │              │
+         │         │              │
+         │         │              │
+         ▼         ▼              │
+      ┌────┐    ┌───────────────┐ │
+      │ db │    │ order-service ├─┘
+      └────┘    └───────────────┘
+
+There are two kinds of line: a box, and an arrow.
+
+A **box** is the word `box`, a name, and a label.
+
+- The **name** is what the box is called in the file, and no two boxes have the same. It is made of letters, digits, `_` and `-`, and begins with a letter or `_`: `api`, `order-service`, `auth-gw`, `order_db`, `größe`, `cache2`.
+- The **label** is what the box shows. It is written between double quotes as in the file of a drawing: `\n` is a line break, `\"` and `\\` are a quote and a backslash, and everything else is there as it is, in UTF-8. A box with no label shows its name, and `""` is a box that shows nothing.
+
+An **arrow** is the names of two boxes with `->` between them, `web -> order-service`: a connector from the first box to the second, with an arrow head on the second.
+
+- The `->` has a space on either side. A line is broken into its words at spaces and nowhere else, which is what lets a name have a `-` in it; `web->api` is one word, and an error.
+- Both names are boxes of the file. An arrow may come before the lines of its boxes or after them, but a name that no box has is an error, so a name typed wrong does not quietly become a new box.
+- An arrow goes from one box to another one, once: `a -> a` is an error, and so is the same arrow a second time. `a -> b` and `b -> a` are two arrows.
+- That is all an arrow is so far: one head, no label, one arrow to a line.
+
+Everything from a `#` to the end of the line is a **comment**, except inside a label. Blank lines, Windows line ends, and how many spaces or tabs are between two words make no difference.
+
+The boxes are put in **layers**, from the top of the drawing down, and a box is below every box that points at it.
+
+- A box that no arrow points at is in the first layer, at the top. Any other box is in the layer right under the lowest of the boxes that point at it: `db` above is under `api`, which is under `web`. So an arrow points down, however many layers it has to pass, and no box is further down than its arrows put it.
+- The boxes of a layer are a row, from left to right in the order they are written in, with four columns between them. The layers are four rows apart, and each has its middle where the widest of them has, so that a box with one box under it is right above it, and a box with three is above the second.
+- Arrows that go round in a circle cannot all point down, as `web -> api`, `api -> order-service` and `order-service -> web` above cannot. The one that points up is the arrow that closes the circle: the one of them that is written last. It puts no box under another. So the order of the arrows says which box of a circle is at the top; with `order-service -> web` written first, `order-service` would be.
+- A box with no arrow at all is in the first layer too, and a description with no arrows is one row of boxes.
+- A layer is as wide as its boxes make it, which can be wider than the screen: the canvas is 400 columns, and the view scrolls. Only a layer wider than the canvas, of some twenty boxes or more, goes on in a second row under its first.
+- A box is as large as its label, with a cell to spare on either side, and at most 76 columns wide: a label with a line longer than the 74 cells inside such a box is broken into rows by it, as a label is in any box too narrow for it.
+
+That is all the arranging there is so far. The boxes of a layer are in the order of the file whatever they are joined to, and nothing is done to keep lines from crossing.
+
+The arrows are then drawn between the boxes where those are. Each is a connector as you would draw one in the editor, attached to its two boxes, and it is routed the same way: straight down where the one box is above the other, with as few corners as will do otherwise, round the boxes in its way, and clear of the other lines where there is room. Arrows that can be straight lines are given their places first; the others follow in the order they are written in, so of two that want the same way the one written first has it. Where many arrows leave one box, or pass between the same two layers, the lines run into each other, since there are four rows between two layers however many lines want to pass. Move the boxes where they belong in the editor, and the arrows follow.
+
+What opens is a new drawing, not the file. The status line says `New drawing from shop.txt: 8 shapes` and shows no file name, the boxes and lines are shapes like any others, and minidraw never writes to the description:
+
+- `w` asks for a name, as in any drawing that has no file yet, and if the name you type is the description's, it asks before it writes over it.
+- Quitting asks nothing until you have changed something: until then there is nothing in the drawing that the description does not have.
+- What you change in the editor is in the drawing only. It does not go back into the description, and opening the description again makes the drawing anew, without those changes. Save the drawing under a name of its own (`shop.mdr`) to keep them.
+
+`o` in the editor opens a description the same way, and `-export` makes the picture straight from one, with no editor in between:
+
+    $ ./bin/minidraw -export ascii shop.txt
+           +----------+
+           | Web shop |<--------+
+           +----+-----+         |
+                |               |
+                |               |
+                |               |
+                v               |
+            +--------+          |
+            |  API   |          |
+       +----+ server |          |
+       |    +----+---+          |
+       |         |              |
+       |         |              |
+       |         |              |
+       v         v              |
+    +----+    +---------------+ |
+    | db |    | order-service +-+
+    +----+    +---------------+
+
+minidraw tells the two kinds of file apart by how they begin: a file whose first word is `minidraw` is a drawing, and any other file is read as a description. The name of the file and its ending make no difference. A description is read whole or not at all, like a drawing: anything in it that minidraw does not know is an error, with the line and what was expected there, and nothing is opened.
+
+    $ ./bin/minidraw shop.txt
+    minidraw: cannot open shop.txt: line 11: there is a box "web" on line 2 already
+    minidraw: cannot open shop.txt: line 11: there is no box "mail": a box that an arrow names has a line of its own, box mail
+
+The drawing has the canvas of a new drawing, 400 by 200, and more rows if the layers need them; `-canvas` does not go with a description.
 
 ## Without a terminal
 

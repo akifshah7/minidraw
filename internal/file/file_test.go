@@ -72,7 +72,7 @@ func TestWriteThenRead(t *testing.T) {
 		t.Errorf("the folder holds %q, want only the file", got)
 	}
 
-	back, err := disk.Read(name)
+	back, _, err := disk.Read(name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestWriteThenRead(t *testing.T) {
 	if err := disk.Write(name, doc); err != nil {
 		t.Fatal(err)
 	}
-	if back, err = disk.Read(name); err != nil || len(back.Shapes()) != 2 {
+	if back, _, err = disk.Read(name); err != nil || len(back.Shapes()) != 2 {
 		t.Errorf("after writing again: %v, %v", back, err)
 	}
 	if got := names(t, dir); got != "a.mdr" {
@@ -98,11 +98,11 @@ func TestReadSaysWhatIsWrong(t *testing.T) {
 	dir := t.TempDir()
 	var disk Disk
 
-	_, err := disk.Read(filepath.Join(dir, "none.mdr"))
+	_, _, err := disk.Read(filepath.Join(dir, "none.mdr"))
 	if !errors.Is(err, fs.ErrNotExist) || strings.Contains(err.Error(), dir) {
 		t.Errorf("a file that is not there: %v; want fs.ErrNotExist without the path", err)
 	}
-	if _, err := disk.Read(dir); err == nil || !strings.Contains(err.Error(), "folder") {
+	if _, _, err := disk.Read(dir); err == nil || !strings.Contains(err.Error(), "folder") {
 		t.Errorf("a folder: %v", err)
 	}
 
@@ -111,7 +111,7 @@ func TestReadSaysWhatIsWrong(t *testing.T) {
 	if err := os.WriteFile(broken, whole[:len(whole)-20], 0o644); err != nil {
 		t.Fatal(err)
 	}
-	doc, err := disk.Read(broken)
+	doc, _, err := disk.Read(broken)
 	var fe *diagram.FormatError
 	if doc != nil || !errors.As(err, &fe) || fe.Line != 6 || !strings.Contains(err.Error(), "not written out in full") {
 		t.Errorf("a file cut short: %v, %v; want a FormatError on line 6", doc, err)
@@ -127,7 +127,7 @@ func TestReadSaysWhatIsWrong(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	if _, err := disk.Read(huge); err == nil || !strings.Contains(err.Error(), "larger than 16 MB") {
+	if _, _, err := disk.Read(huge); err == nil || !strings.Contains(err.Error(), "larger than 16 MB") {
 		t.Errorf("a huge file: %v", err)
 	}
 	os.Remove(huge)
@@ -188,7 +188,7 @@ func TestHomeFolder(t *testing.T) {
 	if got := names(t, home); got != "a.mdr" {
 		t.Errorf("the home folder holds %q, want a.mdr", got)
 	}
-	if doc, err := disk.Read("~/a.mdr"); err != nil || len(doc.Shapes()) != 3 || !disk.Exists("~/a.mdr") {
+	if doc, _, err := disk.Read("~/a.mdr"); err != nil || len(doc.Shapes()) != 3 || !disk.Exists("~/a.mdr") {
 		t.Errorf("Read(~/a.mdr) = %v, %v", doc, err)
 	}
 }
@@ -258,5 +258,96 @@ func TestSame(t *testing.T) {
 		if got := disk.Same(tt.x, tt.y); got != tt.want {
 			t.Errorf("%s: Same(%q, %q) = %v, want %v", tt.name, tt.x, tt.y, got, tt.want)
 		}
+	}
+}
+
+// A file whose first word is "minidraw" is a drawing and any other is read
+// as a description, which makes a drawing that Decode says was described.
+func TestDecodeTellsADrawingFromADescription(t *testing.T) {
+	whole := string(drawing(t).Encode())
+	const described = "# two boxes\nbox a \"first\"\nbox b\n"
+	tests := []struct {
+		name, text string
+		described  bool
+		shapes     int
+		refused    string
+	}{
+		{"a drawing", whole, false, 3, ""},
+		{"a drawing after blank lines", "\n\n" + whole, false, 3, ""},
+		{"a drawing with a byte order mark", "\ufeff" + whole, false, 3, ""},
+		{"a description", described, true, 2, ""},
+		{"a description with an arrow", described + "b -> a\n", true, 3, ""},
+		{"a description that begins with an arrow", "b -> a\n" + described, true, 3, ""},
+		{"a description with an arrow to no box", described + "b -> c\n", false, 0, "line 4: there is no box \"c\""},
+		{"a description with a byte order mark and Windows line ends", "\ufeff" + strings.ReplaceAll(described, "\n", "\r\n"), true, 2, ""},
+		{"a description that begins with its first box", "  box a\n", true, 1, ""},
+		{"nothing", "", false, 0, "the file is empty"},
+		{"blank lines", " \n\t\r\n", false, 0, "the file is empty"},
+		{"a drawing of a newer format", "minidraw 9\ncanvas 10x10\nend\n", false, 0, "line 1: this is format 9, written by a newer minidraw"},
+		{"a drawing with a damaged first line", "minidraw1\ncanvas 10x10\nend\n", false, 0, "line 1: not a minidraw drawing: its first line is not \"minidraw 1\""},
+		{"a description with a mistake", "box a\nbox a\n", false, 0, "line 2: there is a box \"a\" on line 1 already"},
+		{"a description with no room", "box a \"" + strings.Repeat(`\n`, 10000) + "\"\n", false, 0, "line 1: there is no room for box \"a\""},
+		{"some other file", "remember the milk\n", false, 0, "line 1: not a minidraw drawing or a description of one"},
+	}
+	for _, tt := range tests {
+		doc, was, err := Decode([]byte(tt.text))
+		if tt.refused != "" {
+			var fe *diagram.FormatError
+			if doc != nil || was || !errors.As(err, &fe) || !strings.Contains(err.Error(), tt.refused) {
+				t.Errorf("%s: %v, described %v, %v; want it refused with %q", tt.name, doc, was, err, tt.refused)
+			}
+			continue
+		}
+		if err != nil || was != tt.described || len(doc.Shapes()) != tt.shapes {
+			t.Errorf("%s: %v, described %v, %v; want %d shapes, described %v", tt.name, doc, was, err, tt.shapes, tt.described)
+		}
+	}
+
+	// No part of the file of a drawing is a description: one that has
+	// lost its beginning or its end is refused, and never opens as a new
+	// drawing of the boxes that are left.
+	doc := drawing(t)
+	doc.AddText(diagram.Point{X: 2, Y: 8}, "box a\n# b\na -> b")
+	whole = string(doc.Encode())
+	for i := 1; i < len(whole); i++ {
+		for _, part := range []string{whole[:i], whole[i:]} {
+			// All but the last new line is the whole drawing still.
+			if doc, was, err := Decode([]byte(part)); was || err == nil && part+"\n" != whole {
+				t.Fatalf("a drawing cut at byte %d: %v, described %v, %v; want it refused\n%s", i, doc, was, err, part)
+			}
+		}
+	}
+}
+
+// A description on disk is read as the drawing it is of, and stays as it
+// was written.
+func TestReadADescription(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "shop.txt")
+	const text = "# the shop\nbox web \"Web shop\"\nbox api\n"
+	if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var disk Disk
+	doc, described, err := disk.Read(name)
+	if err != nil || !described {
+		t.Fatalf("described %v, %v; want the drawing the description is of", described, err)
+	}
+	if got, want := diagram.PlainText(doc.Shapes(), true), "+----------+    +-----+\n| Web shop |    | api |\n+----------+    +-----+\n"; got != want {
+		t.Errorf("the drawing is\n%s\nwant\n%s", got, want)
+	}
+	if got, _ := os.ReadFile(name); string(got) != text {
+		t.Errorf("the description now holds:\n%s", got)
+	}
+	if got := names(t, dir); got != "shop.txt" {
+		t.Errorf("the folder holds %q, want only the description", got)
+	}
+
+	if err := os.WriteFile(name, []byte(text+"box web\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var fe *diagram.FormatError
+	if doc, described, err := disk.Read(name); doc != nil || described || !errors.As(err, &fe) || fe.Line != 4 {
+		t.Errorf("a description with a name twice: %v, described %v, %v; want a FormatError on line 4", doc, described, err)
 	}
 }

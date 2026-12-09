@@ -762,7 +762,7 @@ func TestRandomKeys(t *testing.T) {
 	rng := rand.New(rand.NewSource(11))
 	picked, attached, heads, opened, steps, wide, joined := 0, 0, 0, 0, 0, 0, 0
 	undone, redone, reopened := 0, 0, 0
-	locked := 0
+	locked, described := 0, 0
 	// One shelf for all the rounds, so that a round can open what an
 	// earlier one saved. A few files are there from the start, under names
 	// of one key each: drawings, and files that must not be opened.
@@ -775,6 +775,8 @@ func TestRandomKeys(t *testing.T) {
 	files.files["v"] = strings.Replace(flowFile, "24,9", "24,10", 1)
 	files.files["r"] = "\x00\x01\x02"
 	files.files["p"] = ""
+	// And a description, which opens as a drawing that is in no file.
+	files.files["a"] = "box one\nbox two \"the\\nsecond\"\none -> two\n"
 	defer func() {
 		if picked == 0 {
 			t.Error("nothing was ever selected, so selecting was not tried")
@@ -794,6 +796,9 @@ func TestRandomKeys(t *testing.T) {
 		}
 		if locked < 1000 {
 			t.Errorf("shapes were seen locked %d times, so that was hardly tried", locked)
+		}
+		if described < 3 {
+			t.Errorf("a drawing was made from the description %d times, so that was hardly tried", described)
 		}
 	}()
 	// A round ends when the keys quit, which they soon do once a drawing
@@ -848,6 +853,9 @@ func TestRandomKeys(t *testing.T) {
 			doc := s.Editor.Doc()
 			if doc != was {
 				opened++
+				if s.Editor.File() == "" {
+					described++ // made from the description
+				}
 				if s.Editor.Modified() || mode != editor.Normal || len(s.Editor.Selected()) > 0 {
 					t.Fatalf("round %d: just opened, the drawing is modified (%v), in mode %v, with %d shapes selected\nscript: %s",
 						round, s.Editor.Modified(), mode, len(s.Editor.Selected()), script.String())

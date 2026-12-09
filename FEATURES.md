@@ -217,7 +217,42 @@ are covered by tests.
 - [ ] Wheel to scroll
 - [ ] A way to leave the mouse to the terminal, for selecting text on screen (now: most terminals still select with Shift held)
 
-## 9. Later
+## 9. Diagrams as text
+
+- [x] A diagram written as text, a line for each box (`box NAME "LABEL"`), opens as a drawing of those boxes: named on the command line, with `o` in the editor, and for `-play`
+- [x] Arrows between boxes, by name, written with spaces around them (`web -> order-service`): each is a connector from the first box to the second, attached to both, with an arrow head on the second
+- [x] An arrow may come before its boxes or after them; one that names a box the file does not have, comes back to its own box, or is there twice is refused with its line
+- [x] Arrows are routed as connectors are in the editor: straight where the boxes are side by side or one above the other, with as few corners as will do otherwise, round the boxes in the way, and off the cells of a box that other lines are on
+- [x] The arrows that can be straight have their places first, and the others follow in the order of the file
+- [x] The connectors follow their boxes when those are moved in the editor
+- [x] A label is written as in the file of a drawing, with `\n` for a line break; a box with no label shows its name
+- [x] Names as services have them, with `-` in them (`order-service`, `auth-gw`): letters, digits, `_` and `-`, beginning with a letter or `_`
+- [x] Comments from a `#` to the end of the line, blank lines, and spaces as you like
+- [x] A description with a mistake in it is refused with the line and the reason, and never opened in part: a name used twice or that cannot be one, a label without its quotes, an arrow without its spaces, a statement that is not known
+- [x] The file says which it is: one whose first word is `minidraw` is a drawing, any other is read as a description, and no part of a drawing can be read as one
+- [x] Layout from the arrows: the boxes are in layers from the top down, and a box is below every box that points at it, in the layer right under the lowest of them; a box that nothing points at is in the first layer
+- [x] Of the arrows of a circle (`a -> b`, `b -> c`, `c -> a`) the one written last points up, and puts no box under another
+- [x] The boxes of a layer are a row in the order they are written in, the layers are four rows apart, and each has its middle where the widest has, so that a box with one box under it is right above it
+- [x] A layer is as wide as its boxes, which can be wider than the screen; one wider than the canvas goes on in a second row
+- [x] A box is as large as its label and at most as wide as a screen; a label too long for that is broken to fit, and the canvas has as many rows as the layers need
+- [x] What opens is a new drawing in no file: minidraw never writes to the description, the first save asks for a name and asks again before writing over the description, and quitting asks nothing until the drawing is changed
+- [x] Opening a description is undone and redone like the opening of a drawing
+- [x] A picture straight from a description, with no editor: `minidraw -export txt|ascii FILE [OUT]`
+- [ ] Fewer lines that cross: the boxes of a layer in the order that suits their arrows (now: the order of the file)
+- [ ] A box above the boxes it points at, wherever they are in their layer (now: every layer has its middle where the widest has)
+- [ ] Room for as many lines as pass: more rows between two layers and more columns between two boxes where many arrows go through (now: four rows and four columns whatever passes, so with more arrows than boxes, or many on one box, lines share cells, run through the cell of another's arrow head and close along boxes)
+- [ ] A place kept in a layer for an arrow that passes it on its way to a layer further down (now: it goes between two boxes of that layer wherever it finds a way, or round the end of the layer)
+- [ ] A way to say which box of a circle is at the top (now: the arrow of the circle that is written last points up, so the order of the arrows decides, and moving one line of the file can turn the circle over)
+- [ ] Diagrams that go from left to right
+- [ ] More kinds of arrow: a line with no head, a head at both ends, a label, several in a row (`a -> b -> c`), one that comes back to its own box (now: `->` between two different boxes, once)
+- [ ] Boxes named by an arrow alone, with no line of their own (now: an error, so that a name typed wrong is found)
+- [ ] A large description opened quickly (now: about a second for a hundred boxes and as many arrows, and three to nine seconds for two hundred boxes with three hundred, the more the further the arrows go)
+- [ ] More of what a drawing has, in the language: border styles, boxes inside boxes, free text
+- [ ] A name offered for the first save of a drawing made from a description (now: typed in full)
+- [ ] A canvas of another size for such a drawing (now: 400 wide, and 200 high or as high as the boxes need; `-canvas` is refused)
+- [ ] The description opened again without losing what was moved by hand since (now: it makes the drawing anew, and what is changed in the editor is kept only in a drawing saved under a name of its own)
+
+## 10. Later
 
 - [ ] Help screen listing the keys
 - [ ] Line styles: dashed, double, heavy

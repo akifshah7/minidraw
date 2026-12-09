@@ -154,6 +154,18 @@ func (d *Document) Box(id ID) *Box {
 	return nil
 }
 
+// boxesByID returns the boxes by their IDs, for looking up many of them:
+// Box goes through the shapes each time.
+func (d *Document) boxesByID() map[ID]*Box {
+	out := map[ID]*Box{}
+	for _, s := range d.shapes {
+		if b, ok := s.(*Box); ok {
+			out[b.id] = b
+		}
+	}
+	return out
+}
+
 // touch works out how a line meets box b when it ends on the cell end and
 // comes there from the cell prev next to it. It meets a side straight on if
 // prev is outside the box or inside its border; a line that comes along the

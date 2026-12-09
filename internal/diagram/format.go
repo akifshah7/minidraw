@@ -710,7 +710,7 @@ func newLineParser(s string, line int) (*lineParser, error) {
 		case c == ' ' || c == '\t':
 			i++
 		case c == '"':
-			text, n, err := unquote(s[i:])
+			text, n, err := Unquote(s[i:])
 			if err != nil {
 				return nil, p.errf("%v", err)
 			}
@@ -731,9 +731,10 @@ func newLineParser(s string, line int) (*lineParser, error) {
 	return p, nil
 }
 
-// unquote reads the quoted string that s starts with and returns what it
-// says and how many bytes of s it takes up.
-func unquote(s string) (text string, n int, err error) {
+// Unquote reads the quoted string that s starts with, the way a label or a
+// text is written in a file (\n is a new line, \" a quote and \\ a
+// backslash), and returns what it says and how many bytes of s it takes up.
+func Unquote(s string) (text string, n int, err error) {
 	var b strings.Builder
 	for i := 1; i < len(s); i++ {
 		switch s[i] {
