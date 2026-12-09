@@ -2,7 +2,7 @@
 
 A diagram editor that runs in the terminal: boxes, lines, arrows and text on a canvas you move around in, saved to files and exported as plain text (SVG is planned).
 
-So far it is a canvas to draw on: boxes with labels, lines and arrows that join where they meet and stay attached to the boxes they connect, and free text, all of which can be selected, moved, resized, edited and deleted afterwards. A drawing is saved to a file that is plain text and opened again exactly as it was, and exported as a picture in plain text, with box-drawing characters or in ASCII. There is no SVG export yet, and no undo. [FEATURES.md](FEATURES.md) lists what is done and what is planned; [DESIGN.md](DESIGN.md) explains how it is built; [CHANGELOG.md](CHANGELOG.md) records what changed.
+So far it is a canvas to draw on: boxes with labels, lines and arrows that join where they meet and stay attached to the boxes they connect, and free text, all of which can be selected, moved, resized, edited and deleted afterwards, grouped so that several act as one, and locked against changes, and every change can be undone and redone. A drawing is saved to a file that is plain text and opened again exactly as it was, and exported as a picture in plain text, with box-drawing characters or in ASCII. There is no SVG export yet. [FEATURES.md](FEATURES.md) lists what is done and what is planned; [DESIGN.md](DESIGN.md) explains how it is built; [CHANGELOG.md](CHANGELOG.md) records what changed.
 
     go build -o bin/minidraw ./cmd/minidraw
     ./bin/minidraw                 # a new drawing
@@ -23,13 +23,21 @@ So far it is a canvas to draw on: boxes with labels, lines and arrows that join 
 | `a` | Add the shape under the cursor to the selection, or take it out if it is selected already. |
 | `v` | Mark an area: move to its opposite corner and press `Enter` (or `v`). Every shape that lies wholly inside is added to the selection. |
 | `m` | Move the selection with the arrow keys, by a jump with Shift, Ctrl or Alt. Lines attached to a box that moves follow it. `Enter` (or `m`) when done; `Esc` puts it back. |
-| `r` | Resize: the arrow keys move one corner of the selected box, or one end or corner of the selected line. `Tab` goes to the next corner or point. `Enter` (or `r`) when done; `Esc` puts it back. |
+| `r` | Resize: the arrow keys move one corner of the selected box, or one end or corner of the selected line, or one corner of the area a selected group takes up. `Tab` goes to the next corner or point. `Enter` (or `r`) when done; `Esc` puts it back. |
 | `>` `<` | Put an arrow head on the end of the selected lines (`>`) or on their start (`<`), or take it off again. |
-| `d` or `Delete` | Delete the selection. This cannot be undone yet. |
+| `d` or `Delete` | Delete the selection. |
 | `c`, `x` | Copy or cut the selection. |
 | `p` | Paste what was copied or cut, with its top left corner at the cursor. It is selected, so `m` moves it straight away, and it can be pasted again. |
 | `+` | Duplicate the selection: a copy one step down and right of it, selected. |
+| `g` | Group the selection: from then on `s` on any of its shapes picks all of them, and they are moved, resized, copied and deleted as one. A group can be grouped with other shapes and groups. |
+| `G` | Ungroup: take the selected group apart, one level. Groups that were inside it are still groups, and `G` again takes those apart. |
+| `k` | Lock the selection. What is locked cannot be selected, and so not moved, changed or deleted. |
+| `K` | Unlock the locked shape under the cursor, and its group, and select it. |
+| `T` | Tidy the selection. The next key says how: `l`, `r`, `t` or `b` puts the shapes in line by their left, right, top or bottom edges, `c` by their centres in one column and `m` in one row; `a` spreads them evenly across and `d` down; `w`, `h` or `s` makes them the same width, height or size. Any other key leaves them as they are. |
+| `#` | The grid. The next key says what to do: `g` turns the grid on or off, `s` sets its spacing (type columns x rows, such as `8x4`, then `Enter`), `c` puts a guide on the column the cursor is on and `r` on its row, or takes away the one that is there, and `u` shows or hides the rulers. Any other key leaves everything as it is. |
 | `1` `2` `3` `4` `5` | Give the selected boxes a border style: single `┌─┐`, double `╔═╗`, rounded `╭─╮`, heavy `┏━┓` or dashed `┌┄┐`. |
+| `u` or `Ctrl+Z` | Undo the last change to the drawing. |
+| `U`, `Ctrl+Y` or `Ctrl+R` | Redo the change that was undone last. |
 | `Esc` | Cancel the shape being placed, finish typing, or let go of the selection. |
 | `w` or `Ctrl+S` | Save the drawing to its file. If it has none yet, type a name and press `Enter`. |
 | `W` | Save under another name, which is the drawing's file from then on. The name starts as the one it has; `Ctrl+U` clears it. |
@@ -68,6 +76,67 @@ Selected shapes carry `◆` marks and are in the highlight colour: a box has a m
 
 Shapes copied together keep their places relative to each other, so a line copied along with the boxes it joins is attached to the copies. A paste that would land exactly on top of the same shapes, such as a second paste in the same place, goes a step down and right instead, so that nothing ends up hidden under its double. The clipboard is the editor's own; text pasted into the terminal still goes into a text.
 
+Select several shapes and press `g`, and they are a group: `s` or `a` on any one of them takes them all, an area takes all of them or none, and `m`, `d`, `c`, `x`, `+`, the style keys and the arrow head keys act on the lot. A line from a box in the group to a box outside it stays attached at both ends and follows. So does a line that is in the group itself and on a box that is not: it stays on that box, and its other end goes with the group if it is free. Groups nest: a group selected together with other shapes or groups and grouped again is inside the new group, and `s` picks the outermost one. `G` takes the outermost group apart and leaves what was in it selected, the groups inside still groups, so pressing `G` again goes one level further in. Grouping changes nothing that shows, and not what covers what. To change one shape of a group by itself, ungroup it first; only `e` reaches inside, to edit a label or a text where it is.
+
+Resizing a group with `r` resizes it as one thing. The arrow keys move a corner of the area the group takes up, which is outlined in dots, and everything in it keeps its place in proportion: boxes get larger or smaller and move apart or together, lines between them are routed again from where they ran, texts move but stay as long as they are. It stops where a box would be less than 2 by 2 or a line would have no length left. Boxes that are selected together without being grouped still change each by the same amount.
+
+`k` locks what is selected, or the shape under the cursor. A locked shape is left alone by everything: `s`, `a` and `v` pass over it, so do `m`, `r`, `c`, `+` and the style keys when they reach for the shape under the cursor, and `e` will not edit it; the status line says that it is locked. That makes it safe to work on top of, a container around other boxes for instance. A group is locked and unlocked as a whole. Lines attached to a locked box still follow the boxes at their other ends, and a locked line still follows its boxes. Nothing on the canvas marks what is locked; put the cursor on it and press `K` to unlock it.
+
+`T` tidies what is selected, and the key after it says how. `l`, `r`, `t` and `b` put the shapes in line: their left edges in the column of the one furthest left, their right edges, tops or bottoms likewise. `c` puts their centres in one column and `m` in one row, the middle of the area they take up together. `a` spreads them evenly across: the first and the last stay where they are, and the ones between get the same gap from each to the next, or gaps a cell apart where the cells do not divide. `d` does that down. `w` makes the boxes as wide as the widest, `h` as tall as the tallest and `s` both, each growing from its top left corner.
+
+                                     ┌───────┐
+      ┌───────┐                      │       │
+      │  web  │    ┌─────────┐       │ queue │        ┌──────┐
+      │       ├───►│         ├──────►│       ├───────►│  db  │
+      └───────┘    │   api   │       └───────┘        │      │
+                   │         │                        └──────┘
+                   └─────────┘
+
+      ┌─────────┐     ┌─────────┐     ┌─────────┐     ┌─────────┐
+      │         ├────►│         │     │         ├────►│         │
+      │   web   │     │   api   ├────►│  queue  │     │   db    │
+      │         │     │         │     │         │     │         │
+      └─────────┘     └─────────┘     └─────────┘     └─────────┘
+
+That is the row above after `Tt`, `Ts` and `Ta`. A group counts as one shape: it is put in line by the area all of it takes up, moves whole, and is resized as `r` resizes it. Lines attached to boxes are not tidied themselves; they follow their boxes, and one that ran straight from one box to the next is straight afterwards as well, where the two sides still have a row or a column in common. What is locked cannot be selected and so stays where it is, and the others are tidied without regard to it. A text or a line has no size for `w`, `h` and `s` to set. Each of these is one change: `u` takes back just the last one, with every shape and line where it was.
+
+`#` `g` turns the grid on, and from then on what you draw, move and resize lands on it. The grid has a line on every 4th column and every 2nd row, counted from the top left corner, unless you set another spacing with `#` `s`; where the canvas is empty its points show as dots.
+
+- `b` starts the box on the grid point nearest the cursor, and each arrow key takes the other corner to the next grid line instead of the next cell, so both corners are on the grid.
+- `l` does the same for a line, except that a line begun on a box or in the cell beside one starts there, so that it is attached where you put it. Its end goes to the next grid line the way the arrow points and stays level otherwise.
+- In `m` each arrow key moves the selection until its left edge, or its top, is on the next grid line.
+- In `r` it takes the corner to the next grid line, or the end or corner of a line.
+
+A jump, with Shift, goes as far as a jump does and then on to a line. A step that cannot go all the way to the next line is not taken at all, since part of the way is off the grid, and the status line says why. The cursor itself still goes from cell to cell, so that every shape can be reached, and so does the end of a line that slides along the side of its box. A text is typed where the cursor is, grid or no grid, and what is pasted lands at the cursor; moving them puts them on the grid. Shapes that were there before the grid was turned on stay where they are until they are moved.
+
+A guide is one more line to land on, on a column or a row of your choosing: `#` `c` puts one on the column the cursor is on and `#` `r` on its row, and the same key there takes it away again. It shows as a dotted line across the canvas, behind the shapes. Corners and line ends stop at a guide as they do at a line of the grid, and a selection that is moved stops when either of its edges comes onto one, so shapes can be brought up to a guide from both sides. Guides stay when the grid is turned off, but shapes land on them only while it is on; for guides without a grid, set the spacing to `1x1`.
+
+`#` `u` shows the rulers: the columns along the top, every tenth with its number and every fifth with a tick, and the number of each row down the left. A guide is marked on the ruler it crosses, with `▼` or `▶`, and the column and the row of the cursor are picked out. On a screen too small to spare the room the rulers are left out.
+
+        0    ╷    10   ╷    20   ╷    30   ▼    40   ╷    50   ╷    60
+      0 ┌───────┐   ·   ·   ·   ·   ·   ┌───────────┐   ·   ·   ·   ·
+      1 │  web  │                       │           │
+      2 │       ├─┐ ┌─────────┐ ·   ·   │           │   ┌───────┐   ·
+      3 └───────┘ └►│         ├────────►│   queue   ├──►│       │
+      4 ·   ·   ·   │   api   │ ·   ·   │           │   │  db   │   ·
+      5             │         │         │           │   │       │
+      6 ·   ·   ·   └─────────┘ ·   ·   └───────────┘   └───────┘   ·
+      7                                    ┊
+      8 ·   ·   ·   ·   ·   ·   ·  ┌───────┐·   ·   ·   ·   ·   ·   ·
+      9                            │       │
+     10 ·   ·   ·   ·   ·   ·   ·  │ cache │·   ·   ·   ·   ·   ·   ·
+     11                            │       │
+     12 ·   ·   ·   ·   ·   ·   ·  └───────┘·   ·   ·   ·   ·   ·   ·
+     13                                    ┊
+
+That is the ragged row from above with the grid on, after each box was moved a step left and a step up, the last two were made a step wider and taller, and a box was drawn and moved right until it met the guide on column 35.
+
+The spacing of the grid, whether it is on, the rulers and the guides belong to the drawing: they are saved with it, they are there when it is opened again, and a change to any of them is a change that `u` takes back.
+
+`u` takes back the last change to the drawing and `U` makes it again, as far back as the drawing you started with and as far forward as the last change you made: drawing, moving, resizing, deleting, pasting, duplicating, editing a label or a text, border styles, arrow heads, moving the end of a line on or off a box, grouping and ungrouping, locking and unlocking, tidying, the grid and its guides, and opening another drawing. A shape that comes back is the shape it was. A deleted box comes back with the lines that were attached to it attached again, on the same sides and in the same places, so they follow it as before. Undo also puts the cursor, the view and the selection back where they were when the change was made, so you see what it did wherever you have gone since, and the status line names the change: `Undid move: U redoes it`.
+
+A change is one step however many keys it took: a move from `m` to `Enter`, a label from `e` to `Esc`. A box and the label typed into it are two, so the label can be taken back without the box. Moving the cursor, selecting, copying, saving and exporting are not changes, and neither is a move or a label that you gave up with `Esc` or `Ctrl+C`. A new change after an undo is where the drawing goes on from, and what was undone can then no longer be redone. The keys work in NORMAL mode: while a text is typed `u` is a letter, and `Ctrl+C` is what puts the text back. The last 1000 changes are kept, for as long as the editor runs.
+
 The status line at the bottom shows the mode, the cursor position as `column,row` counted from `0,0` in the top left corner, and the keys that apply.
 
 ## Files
@@ -85,13 +154,45 @@ A drawing is kept in a text file, by convention named `.mdr`, with one line for 
     text 6 at 2,12 "flow: api reads db,\nthen fills the cache"
     end
 
+A shape that is locked has `locked` at the end of its line, and each group has a line of its own after the shapes, with a number of its own and the numbers of what is in it, shapes and other groups:
+
+    minidraw 2
+    canvas 400x200
+
+    box 1 at 2,1 size 12x5 label "api"
+    box 2 at 24,1 size 10x5 label "db"
+    line 3 from 13,3 on box 1 to 24,3 on box 2 arrow
+    text 4 at 2,8 "the service"
+    box 5 at 0,0 size 40x12 label "vpc" locked
+    group 6 of 1 2 3
+    group 7 of 4 6
+    end
+
+A drawing with a group or a lock in it is format 2, which is what the first line says. A drawing with neither is still written as `minidraw 1`, byte for byte as before, so an older minidraw opens it; given a format 2 file, an older one says that it was written by a newer minidraw.
+
+The grid and the guides come after the canvas, each on a line of its own: the spacing of the grid as COLUMNSxROWS and whether it is on, whether the rulers show, and where each guide is.
+
+    minidraw 3
+    canvas 400x200
+    grid 8x4 on
+    ruler on
+    guide column 20
+    guide row 12
+
+    box 1 at 8,4 size 13x5 label "api"
+    end
+
+A drawing that has any of these is format 3. One whose grid is as it is in a new drawing, off and 4x2 with no rulers, and that has no guides, has none of these lines and is still format 1 or 2.
+
 Positions are `column,row` and sizes `WIDTHxHEIGHT`, the numbers the status line shows. The number after `box`, `line` or `text` is the shape's own, and stays the same from one save to the next, so a change to one shape is a change to one line of the file. The lines are in the order the shapes were drawn, which is the order they cover each other in. A line names the boxes its ends are attached to (`on box 1`), has `arrow` after an end with a head, and lists its corners after `via`. In a label or text, `\n` is a line break, and `\"` and `\\` are a quote and a backslash; everything else is there as it was typed, in UTF-8. A box with a plain border has no `style`, and one without a label no `label`. The last line is always `end`.
 
-Everything the drawing is made of is in the file: every shape with its place and size, the border styles, labels and texts as they were typed, the route of every line, its arrow heads, and what its ends are attached to. Where the cursor was and what was selected are not. A file that minidraw saved, opened and saved again without a change, is the same file byte for byte.
+Everything the drawing is made of is in the file: every shape with its place and size, the border styles, labels and texts as they were typed, the route of every line, its arrow heads, what its ends are attached to, the groups, and what is locked. Where the cursor was and what was selected are not. A file that minidraw saved, opened and saved again without a change, is the same file byte for byte.
 
 `w` saves. The first time, in a drawing started without a file name, it asks for one in the status line; after that it saves to the same file without asking. `W` saves under another name. A name is taken as a shell takes it: relative to the folder minidraw was started in, with `~` for your home folder. If the name you type belongs to a file that is already there, and it is not the one this drawing was opened from, minidraw asks before it writes over it.
 
 While a drawing has a file, the status line shows the file's name after the position, with a `*` after it for as long as the drawing has changes that are not in the file: ` NORMAL  12,3  network.mdr* `. Quitting, and opening another drawing with `o`, ask first while that star is there (or, in a drawing that has no file yet, while anything is drawn). `y` goes ahead and loses the changes, `w` saves first, and any other key goes back to the drawing. A change that you take back, such as a move ended with `Esc`, leaves nothing to save.
+
+Undo does not touch the file. If you undo back past a save, the drawing is no longer the one in the file, so the star is there and quitting asks; redo forward to what was saved and the star is gone again. Opening another drawing with `o` can be undone like any change: `u` brings back the drawing that was open, under its own file name and with whatever was not saved in it, also if you gave that up with `y` when you opened the other one.
 
 Saving never leaves half a file. The drawing is written to a new file next to the old one, which takes the old one's place only when it is complete; if anything goes wrong on the way, the status line says `Not saved` and why, and the old file is as it was.
 
@@ -171,3 +272,14 @@ In the editor, `E` exports. With shapes selected it exports those, drawn as if t
 ## Tests
 
     go test ./...
+    go test -race ./...
+
+The first takes about a minute and the second, with the race detector, about seven.
+
+Some of the tests make up their own cases from a seed: random tidying, and random keys with groups, with tidying and with the grid. Each has one seed that it runs with by default. `internal/seeds/seeds.txt` is the list of the seeds they have been run with, and they pass with every one of them:
+
+    MINIDRAW_SEED=list go test -v -timeout 30m -run 'TestRandomTidying|TestRandomKeysWith|TestRandomLanding|TestMarkTakesAStepBack' ./internal/...
+
+That runs each seed of the list as a test of its own, `TestRandomKeysWithGroups/seed_4` and so on, and takes some minutes. `MINIDRAW_SEED=7` runs the same tests with seed 7 alone. A seed that is tried goes into the list, so that it is tried again the next time.
+
+Each of these tests counts how often it got to the things it is there for and fails, saying they were hardly tried, if that was seldom. That is a failure like any other: the test has to be made to get there, as the one with groups does by making a group inside a group at the start of every round, rather than the seed changed.

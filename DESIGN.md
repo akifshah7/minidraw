@@ -11,12 +11,12 @@ Each layer only knows about the ones above it in this table.
 | Package | Job |
 | --- | --- |
 | `internal/cells` | How text takes up cells: which code points make one character as it is seen (`Next`), whether it is one cell wide or two, and which text can be shown at all (`Check`). |
-| `internal/diagram` | The drawing: a `Document` (canvas size, shapes in drawing order) holding `Box`, `Line` and `Text`, the changes that can be made to them (move, resize, which one is at a cell), a `Raster` that turns shapes into character cells, the text a drawing is kept as in a file (`Encode`, `Decode`), and the picture of it in plain text (`PlainText`). |
+| `internal/diagram` | The drawing: a `Document` (canvas size, shapes in drawing order) holding `Box`, `Line` and `Text`, the changes that can be made to them (move, resize, which one is at a cell), the groups they are in and what is locked, a `Raster` that turns shapes into character cells, the text a drawing is kept as in a file (`Encode`, `Decode`), the picture of it in plain text (`PlainText`), and a `Snapshot` of it to go back to. |
 | `internal/file` | Files on disk: reads a drawing from a file and writes one, or the text of an export, so that the file is never left half-written. |
 | `internal/input` | Keys: the `Key` type, a `Decoder` from terminal bytes to keys, and the script notation used to drive the editor without a keyboard. |
 | `internal/term` | The screen: a `Screen` grid of styled cells, a `Painter` that writes the escape codes to bring a terminal in line with a `Screen`, and raw mode. |
 | `internal/vt` | A small terminal emulator. It reads what the painter writes and keeps the resulting screen, so the screen can be read back as text. |
-| `internal/editor` | The editor: cursor, scrolling, modes, what each key does, which file the drawing is kept in. Takes `Key`s, returns a `Screen`. No terminal, no clock; files through an interface (`Files`), which is the disk unless a test says otherwise. |
+| `internal/editor` | The editor: cursor, scrolling, modes, what each key does, which file the drawing is kept in, the history that undo goes back in. Takes `Key`s, returns a `Screen`. No terminal, no clock; files through an interface (`Files`), which is the disk unless a test says otherwise. |
 | `internal/app` | Glue: `Session` (decoder + editor + painter, stepped by the caller), `Run` (the loop on a real terminal), `Headless` (the same on the emulator). |
 | `cmd/minidraw` | Flags, the file to open, raw mode, signals, and `-export`, which needs none of the layers between `file` and here. |
 
@@ -31,9 +31,14 @@ Each layer only knows about the ones above it in this table.
   last, so a bent line is one object. Each of its two ends can carry an arrow
   head and can be attached to a box (see Connectors). A `Text` is a position
   and its lines.
-- **IDs.** Every shape gets an ID that is never reused. A line names the
-  boxes its ends are attached to by ID. A file keeps the IDs, and a drawing
+- **IDs.** Every shape gets an ID that is never reused, except that undo
+  winds the count back along with the drawing (see Undo and redo). A line
+  names the boxes its ends are attached to by ID. A file keeps the IDs, and a drawing
   that was opened goes on counting from the highest one in it.
+- **Groups and locks.** A shape knows the groups it is in and whether it
+  is locked; see Groups and locks.
+- **Grid and guides.** The drawing has a grid, which is on or off, and
+  guides on columns and rows; see Grid, guides and rulers.
 - **Characters.** Text and labels are kept as they were typed, code point
   for code point. A character takes one cell or two, and can be several
   code points; see Characters and cells.
@@ -372,7 +377,17 @@ When boxes move, a line with an end on one of them:
 - goes along as it is, route and all, if both ends are on boxes that move.
 
 A line that is moved by itself, with none of its boxes, comes off them. It
-is attached again where it is put down, if it is put down on a box.
+is attached again where it is put down, if it is put down on a box. That
+is how a line is taken off a box, and it holds for a line that is selected
+along with other shapes too.
+
+A line that is in a group is another matter: it moves because its group
+does, not because it was picked up. It stays on the boxes outside the
+group like any other line (`Drag.Move`). If its other end is free, that
+end goes with the group and the line is routed again from the route it
+had, taken along; if both ends are on boxes outside the group, the line
+stays as it is, and a group of nothing but such lines has nothing to move
+(`Drag.Tied`).
 
 When a box is resized, an end stays on the cell it is on for as long as that
 cell is on the side, between the corners. A straight line into a box
@@ -625,6 +640,10 @@ to put the shapes back, which is what `Esc` does.
   smaller than 2 by 2 or leaves the canvas. Texts selected along with boxes
   are left as they are, and so are lines, apart from the ends that are
   attached to a box that changes.
+- **Resize, a group.** With a group in the selection, the arrow keys move
+  one corner of the area that the selected shapes take up together, and
+  the shapes keep their places in it in proportion (see Resizing a
+  group).
 - **Resize, a line.** The arrow keys move one point of the line, an end or a
   corner, and the rest follows so that every part stays straight
   (`Document.MoveLinePoint`). A part the point moves along gets longer or
@@ -692,6 +711,395 @@ selected along with lines are passed over. With nothing selected the keys
 take the line under the cursor. A new line has no heads unless the same keys
 were pressed while it was being placed.
 
+## Groups and locks
+
+### What a group is
+
+A group is a set of shapes that are picked, moved, resized, copied and
+deleted as one. A group can be in a group, and so on (`group.go`).
+
+Nothing in the document is a group. Each shape has the IDs of the groups
+it is in, from the innermost out, and a group is there for as long as
+shapes name it; its ID comes from the same count as the IDs of shapes.
+
+- **Why not an object that holds its shapes.** The shapes of a document
+  are one list in drawing order, and everything goes by that list: what
+  covers what, picking, the raster, the file. A group that held its shapes
+  would take them out of it, and grouping two shapes with a third drawn
+  between them would have to change what covers what. As it is, grouping
+  changes nothing that shows, a group cannot be empty, and the code that
+  draws, routes and saves shapes never meets a group.
+- **What it gives for nothing.** The groups a shape is in are part of the
+  shape, so a `Snapshot` has them, and undo puts groups back without
+  knowing that there are groups. A copy has them too (`Clone`), which is
+  how the clipboard remembers a group after it was taken apart.
+- **What holds.** A group is in one group at most, and has two members or
+  more, a member being a shape or a group directly inside it. `Group`,
+  `Ungroup` and `Paste` keep it so. When a shape goes, by `Remove`, a
+  group left with one member goes too, and that member is in the group
+  that the group was in. The tests check it at every step
+  (`checkGroups`, `misgrouped`).
+
+**Nesting and ungrouping.** `Group` takes shapes and makes one group of
+them and of everything grouped with them: the groups among them stay as
+they are, inside the new one. What is picked is always the outermost
+group (`Shape.Group`), and `Ungroup` takes away that one alone, so what
+was directly in it is on its own again: shapes, and the groups one level
+further in. The editor leaves all of it selected, so `G` pressed again
+goes on to those.
+
+### Picked as one
+
+The selection is still a set of shape IDs; what makes a group act as one
+is that the selection is always whole groups (`Editor.unitsAt`).
+
+- `s` on any shape of a group selects all of it, and where several things
+  are under the cursor, a group counts once among them, in the place of
+  the first of its shapes there (see Which shape is picked).
+- `a` adds a group whole and takes it out whole. An area takes all of a
+  group or none of it: a group with a shape that is not wholly inside the
+  area is left out, like a shape that the area cuts through.
+- `m`, `r`, `c`, `+` and the style and arrow head keys, which take the
+  shape under the cursor when nothing is selected, take its group.
+
+So every command that acts on the selection acts on groups without a line
+of its own for them: a move takes the group, lines attached to its boxes
+follow as they follow any box that moves, `d` and `x` remove all of it,
+the style keys go to every box in it.
+
+There is no way to select one shape of a group but to ungroup it. `e` is
+not a selection: it edits the label or text under the cursor where it is,
+in a group or not.
+
+**Copies.** `Paste` makes groups of the copies as the shapes are grouped,
+with new IDs: the copies of a group are a group, and the groups inside it
+are groups of the copies. The clipboard holds copies made while the
+shapes were in the drawing (cut copies before it removes), since a group
+is nothing but what its shapes say.
+
+### Resizing a group
+
+A box is resized by a corner, and several boxes that are selected together
+each by the same amount (see Moving and resizing). Neither is what
+resizing a group should do: its boxes would grow into each other. A
+selection with a group in it is resized as one thing instead (`scale.go`):
+the corner that moves is a corner of the frame, the area the shapes take
+up together, and every shape keeps its place in the frame in proportion.
+
+- A box has its four sides where they belong in the new frame, so it
+  moves and changes size, and boxes that were in line still are. Each
+  side goes to the nearest whole cell, so two boxes of one size can come
+  out a cell apart in size.
+- A text starts where it belongs, or as near to that as leaves it inside
+  the frame, and stays as long as it is. A line that is attached to none
+  of the boxes has its points where they belong.
+- A line attached to one of the boxes follows, as when a box is moved: its
+  ends are as far along their sides as they were, in proportion
+  (`Drag.spread`), and it is routed again. If it is one of the shapes, it
+  is routed from the route it had as that route would be in the new frame
+  (`Drag.hints`), so its bends keep their places in the frame, and a free
+  end goes where it belongs. A line from one of the boxes to a box
+  outside is routed from the route it had, and stays on both.
+- A line that is in a group and on a box outside the shapes stays on it,
+  as it does when the group is moved. A free end of it goes where it
+  belongs in the new frame, and the line is routed again from its route
+  as that would be in the frame; with both ends on boxes outside it
+  stays as it is. If such a line would be left with no length, the frame
+  cannot have that size.
+- A line that is in no group and on boxes outside the shapes comes off
+  those, as it does when it is moved without them.
+
+A step is worked out from the shapes as they were when the resize began
+and the frame as it is to be, not from what the last step left
+(see In steps). Rounding therefore does not add up: a frame made smaller
+and brought back has every shape where it was, and `Esc` puts back the
+rest.
+
+The step is cut down to what every shape can take. No box gets smaller
+than 2 by 2, no line loses its length, nothing leaves the canvas, and a
+line still has its cell beside the box. Made as small as it goes, a group
+is rows and columns shared between shapes that had their own.
+
+Which sizes the shapes can take is found by trying, since rounding makes
+it irregular: a box can have its two rows in frames of 4 and of 6 rows and
+only one in a frame of 5. A key that would stop at such a size goes on to
+the next one the shapes can take, so the corner is never stuck one cell
+short of a size that works (`Drag.stretch`).
+
+The frame is outlined in dots while it is resized, on the cells that are
+blank, like the area of `v`. It is not kept anywhere: it is what the
+shapes take up when `r` is pressed.
+
+### Locks
+
+A locked shape is one that the editor does not pick. `k` locks what is
+selected, which is then no longer selected; `K` unlocks the locked shape
+under the cursor and selects it.
+
+- **One rule.** Whatever picks shapes passes over what is locked: `s`,
+  `a`, an area, and the commands that take the shape under the cursor.
+  Since everything that moves, changes, copies or deletes shapes goes by
+  the selection, none of it can reach a locked shape, and no command
+  checks for locks itself. `e`, which goes by the cursor and not by the
+  selection, is the one that has to ask (`editUnderCursor`).
+- **With its group.** A shape counts as locked if any shape grouped with
+  it is (`Document.Locked`), and `Lock` locks and unlocks whole groups.
+  So a group is either locked or not, also one from a file written by
+  hand with `locked` on a single shape of it.
+- **What a lock does not stop.** The document refuses nothing on account
+  of a lock; it only keeps it. A line attached to a locked box follows
+  the box at its other end, a locked line follows its boxes and goes
+  round a box put on it, and a line drawn to a locked box is attached to
+  it. A lock is against picking a shape up by mistake, and a line that
+  stayed behind when its box moved would be a drawing torn apart.
+- **Copies are not locked.** A copy is made to be put somewhere.
+- Nothing on the canvas shows a lock. The status line says that a shape
+  is locked when a key would have picked it.
+
+`TestRandomKeysWithGroups` presses the keys that select, group, lock,
+move, resize, copy, delete and undo at random in a drawing with
+connectors, and checks at every key that the groups are groups, that the
+selection is whole groups with nothing locked in it, that locked boxes
+and texts are as they were, and that every line is on its boxes. Random
+keys seldom have two things selected when `g` comes, so the test makes
+the groups it is about itself: every round begins with a group inside a
+group, of three things chosen at random, and another is made when none
+is left. The group stays selected, so the keys that follow are for it.
+
+The tests that make their own cases from a seed get it from
+`internal/seeds`: the one they run with by default, the one in
+`MINIDRAW_SEED`, or, with `MINIDRAW_SEED=list`, every seed of
+`seeds.txt` in turn, each as a subtest. The list is of the seeds the
+tests have been run with, so that the same ones are run again.
+
+## Tidying
+
+`T` and a second key put the selected shapes in line, spread them evenly
+or make them one size (`diagram/tidy.go`, `editor/tidy.go`).
+
+### What is tidied
+
+A unit: a shape that is in no group, or a group, which counts as one
+shape. Where a unit is and how large is the area that its boxes, its
+texts and its lines that are on no box take up together.
+
+- **Connectors are not tidied.** A line with an end on a box follows its
+  boxes, here as everywhere. Selected by itself it is no unit, and in a
+  group it does not count for the group's area. That area must not
+  depend on how a line happens to be routed, or tidying twice would not
+  give the same as tidying once.
+- **Locked shapes are not tidied.** They cannot be selected, so the
+  editor never passes one; `Document.Tidy` leaves out what is locked all
+  the same, and the others are tidied as if it were not there. It does
+  not count for where the outermost edge is, and nothing keeps off it.
+- **Sizes are for boxes and groups.** A text is as long as its words and
+  a line as long as it was drawn.
+
+### The ways
+
+- Edges go to the edge that is furthest out: the leftmost left edge, the
+  lowest bottom edge.
+- Centres go to the middle of the area that all the units take up
+  together, counted in half cells. A unit whose middle falls between two
+  cells cannot share a centre with one whose middle is a cell, so it is
+  half a cell to the left of it, or above. The middle itself is nudged by
+  half a cell, if need be, to where the widest unit can have its centre:
+  then every other unit is inside the widest one afterwards, the area
+  they take up is that unit's, and tidying again finds the same middle.
+- Spreading takes the units in the order of their centres, leaves the
+  first and the last where they are, and shares out the cells that are
+  left over between them as gaps. The gap after unit k of n ends at
+  k/n of the spare cells, rounded, so the gaps differ by one cell at
+  most and the rounding does not add up along the row. Where the units
+  have less room than they need, the spare cells are fewer than none and
+  they overlap evenly.
+- Sizes go to the widest and the tallest, since a box that is made
+  smaller cuts its label. A unit grows by its bottom right corner: a box
+  as `r` resizes it (`Drag.Resize`), a group as `r` resizes a group
+  (`Drag.Scale`), by the area of its body.
+
+Tidying goes by the outermost edge and the largest size, not by a shape
+that was picked first: the selection is a set, with no first.
+
+### All at once
+
+Units that are put in line or spread each go their own distance, and a
+line between two of them has both its boxes moved. `Drag.Arrange` moves
+all of them in one step and routes the lines once, from the routes they
+had, for where the boxes are afterwards: what `Move` does for shapes that
+all go the same way. Moving them one after the other would route such a
+line twice, the second time from a route made for a place its other box
+never stays in, and an end could change sides on the way.
+
+A line goes along as it is when the boxes at its ends go the same way,
+is routed again when they do not, and stays when neither moves. A line
+of a group that is on a box outside it is treated as when the group is
+moved (see Following a box).
+
+A unit that cannot go all the way goes as far as it can. `Arrange` tries
+the whole step, and if a shape leaves the canvas or a line has no cell
+left beside its box, the units that line or shape belongs to are taken
+one cell less far and it is tried again. The status line says how many
+stopped short.
+
+### Straight lines
+
+When a box moves, an end stays on the cell of its side that it was put
+on (see Following a box). For tidying that is not good enough: boxes in a
+ragged row have lines between them that are straight because each end is
+on the row the other is on, and with the tops in line those rows are
+different rows, so every line would get a step.
+
+So a line that ran straight from one box to another when the change
+began is made straight again, if the two sides still face each other and
+have a row in common, or a column for boxes one above the other
+(`Drag.straighten`). Its ends slide along their sides to the row they
+have to slide least for, and of several such rows to the one nearest the
+middle of what the sides have in common. A cell that another line is
+attached to is left to it. A line that had a bend was drawn to have one,
+and its ends stay.
+
+This is done in `Arrange`, and in `Scale` only when a group is resized
+by tidying (`Drag.neat`). `m` and `r` are as they were: there the user
+is moving things by hand and puts them where the lines should be.
+
+### In the editor
+
+`T` enters TIDY mode if there are two units selected, and the next key
+tidies and goes back to NORMAL, so each way of tidying is finished in
+the key that asks for it and is one step for undo (see What is a step).
+A key that is not one of the eleven goes back without doing what it does
+in NORMAL mode. The selection and the cursor stay, so the next `T`
+follows at once.
+
+Afterwards line ends that a shape has come to lie on are joined to it,
+as after a move.
+
+`TestRandomTidying` tidies random drawings in random ways and checks that
+every shape is on the canvas, every line is on the boxes it was on,
+groups have moved as one, what was locked or not given has stayed, the
+shapes are in line, evenly spread or one size wherever nothing stopped
+short, and tidying the same way again changes nothing.
+`TestRandomKeysWithTidying` does it with keys, with undo and redo among
+them.
+
+## Grid, guides and rulers
+
+### What they are
+
+The grid is a line on every X-th column and every Y-th row of the canvas,
+counted from the top left corner, which is on both. A guide is one more
+line, on a column or on a row. Both are part of the drawing, with the
+switch that turns the grid on and the one that shows the rulers: they are
+in `Document`, in every `Snapshot` and in the file. That is what makes
+them undo like everything else and come back with the drawing, with no
+code for either: the history compares snapshots, and a snapshot that has
+another grid or another guide is another drawing (see What is a step).
+
+`diagram` only says where the lines are. `Beyond` is the first grid line
+or guide at or past a place; `BeyondSpan` is the same for something with
+two edges; `Nearest` is the line nearest to a place. Whether shapes land
+on them is the editor's business, since a document is also changed by
+tidying, pasting and reading a file, none of which have anything to do
+with a grid.
+
+A new drawing has a grid of 4 by 2, off. A cell is about twice as tall as
+it is wide, so that is about square on screen, and it is the smallest
+grid on which a box with a label of one row, three rows high, has both
+its top and its bottom on a line.
+
+### Landing
+
+While the grid is on, an arrow key in a mode that changes the drawing
+takes what it moves to the next line the way it points, instead of to the
+next cell:
+
+- **Placing a box or a line**: the other corner, or the end. Only the way
+  the key points is changed, so the end of a line begun in the middle of
+  a box's side stays on that row until it is turned. `b` first puts the
+  cursor on the nearest grid point, so the first corner is on the grid as
+  well; `l` does too unless the cursor is on a box or beside one, where a
+  line is begun in order to be attached, which matters more.
+- **Move**: the selection goes until its left edge, or its top, is on a
+  grid line, or either of its edges is on a guide. The grid is for one
+  edge only, so that a box which is not a whole number of grid cells wide
+  still takes steps of one grid cell and always has its top left corner
+  on the grid. A guide is for both, because the point of a guide is to
+  bring things up to it, from either side. The edges are those of
+  `Document.Body`: the boxes, the texts and the lines that are moved for
+  their own sake. A line on a box that moves is not counted, even where
+  it reaches further out than the boxes: it is the boxes that are put on
+  the grid, and such a line may be routed round a box in its way at one
+  step and not at the next, which would make the edge jump. Where the
+  selection is nothing but lines of a group that boxes outside it hold,
+  only their free ends move, so the edges are those of the area the free
+  ends are in. A free end that would go into the box holding its line is
+  pushed back out of it, which leaves the edge short of the line, so
+  that step is not made, like any other that is cut short.
+- **Resize**: the corner of the box the cursor is on, the other boxes
+  changing by as much; the corner of the frame of shapes resized as one;
+  the point of a line. An end that slides along the side of its box goes
+  from cell to cell: it is on the box, not on the grid, and a side seldom
+  has a grid line between its corners.
+
+A jump goes to the first line that is as far as a jump or further.
+
+The cursor in NORMAL mode goes from cell to cell as always. If it went
+from line to line, most shapes could no longer be reached to be picked.
+
+A text is typed where the cursor is. Texts are notes beside other shapes
+and inside them, and a grid that boxes are drawn on has few rows a text
+could go: the rows of the borders. Moved, a text lands like anything else.
+
+### All the way or not at all
+
+A step that Move, Resize or Scale cannot take in full is cut down to the
+longest they can take (see Following a box). Off the grid that is what is
+wanted; on it, a step cut short ends between two lines. So the editor
+takes a mark first (`Drag.Mark`), asks for the step to the next line, and
+goes back to the mark if the step went any other distance. The status
+line says that there is no room.
+
+Going back cannot be done by taking the same step the other way. That
+brings the shapes back, but the lines that follow them are routed again
+for the place, and where the shapes started is as the user drew it, which
+is not always what routing gives. `TestMarkTakesAStepBack` counts how
+often the reverse step would have left another drawing.
+
+### On screen
+
+The points of the grid are `·` and a guide is a line of `┊` or `┈`, with
+`┼` where two cross. They are drawn in cells where the drawing has nothing
+and no box is in front, so they are behind the shapes and never in a
+label. A grid of 1 by 1 has a point in every cell and shows none.
+
+The rulers take the first row of the screen and as many columns on the
+left as the number of the last row has digits, and one more, which keeps
+the numbers off the canvas and is where a guide on a row is marked.
+`viewSize` is what is left, and scrolling, the cursor and the frame all
+go by that. Along the top every tenth column has its number, written
+from that column on, so a number that is half out of view shows the half
+that is in it; a guide is marked with `▼` in place of the number it
+falls on. On a screen with less than 16 columns or 4 rows left for the
+canvas the rulers are left out, as the status line is on a screen of one
+row.
+
+Neither is in an export, which draws the shapes and nothing else.
+
+### In the editor
+
+`#` enters GRID mode and the next key does one thing and goes back to
+NORMAL, as in TIDY: `g` the grid on or off, `c` and `r` a guide on the
+column or the row of the cursor, or away with the one that is there, `u`
+the rulers, and `s` the spacing, which is typed in the status line like
+a file name. Each is a step for undo.
+
+`TestRandomKeysWithGrid` presses random keys with the grid on, guides
+coming and going and the screen changing size, and checks at every step
+that what an arrow key moved is on a line, that a step which says it had
+no room changed nothing, and that the drawing is the one the history has
+and opens again as it is.
+
 ## Files
 
 ### The format
@@ -708,9 +1116,14 @@ are drawn:
     text 6 at 2,12 "flow: api reads db,\nthen fills the cache"
     end
 
-    box   ID at X,Y size WxH [style NAME] [label "..."]
-    line  ID from X,Y [on box ID] [arrow] [via X,Y ...] to X,Y [on box ID] [arrow]
-    text  ID at X,Y "..."
+    grid  COLUMNSxROWS on|off
+    ruler on|off
+    guide column X
+    guide row Y
+    box   ID at X,Y size WxH [style NAME] [label "..."] [locked]
+    line  ID from X,Y [on box ID] [arrow] [via X,Y ...] to X,Y [on box ID] [arrow] [locked]
+    text  ID at X,Y "..." [locked]
+    group ID of ID ID ...
 
 It is made to be read, and to change little when the drawing changes
 little, so that a file under version control shows what was done:
@@ -732,6 +1145,21 @@ little, so that a file under version control shows what was done:
   that was saved here, opened and saved again, come out unchanged.
 - **The first line** names the format and its version. A file with a higher
   number is refused by name, as written by a newer minidraw.
+- **A group is one line**, after the shapes, with what is in it by ID:
+  shapes, and groups, which have lines of their own. Grouping adds a line
+  and ungrouping takes one away, and the lines of the shapes do not
+  change. The lines come in the order of the groups' IDs and name their
+  members in the order of theirs. A lock is the word `locked` at the end
+  of the line of each shape that is locked.
+- **Format 2 only where it is needed.** Groups and locks are format 2. A
+  drawing with neither is written as format 1, exactly as it was before
+  there were groups, so its file does not change and an older minidraw
+  still opens it. An older minidraw refuses a format 2 file by name rather
+  than open it without its groups.
+- **Format 3 likewise.** The grid, the rulers and the guides are format
+  3, on lines of their own after the canvas. A grid that is off and 4 by
+  2, with no rulers, is what a drawing has when its file says nothing,
+  and such a drawing with no guides is written as format 1 or 2.
 - **The last line is `end`.** A file that was being written when the machine
   went down ends somewhere else, and is refused. Without that line a file
   cut between two shapes would open as a smaller drawing with nothing to
@@ -764,7 +1192,10 @@ there and what was found. It checks, in this order:
    canvas, characters that fit a cell, each ID used once);
 4. the attachments, when every shape has been read, since a line may come
    before its box: the box is there, is a box, and the end is on its border
-   with the line meeting it.
+   with the line meeting it;
+5. the groups, likewise: each has two members or more, which are shapes
+   and groups of the file, none of them in two groups, and no group is
+   inside itself.
 
 Anything it does not know is an error: a word, a style, a kind of shape, a
 comment. To pass over it would be to lose it at the next save without a
@@ -833,6 +1264,132 @@ If there is no such file, the name is the one a new drawing will be saved
 under, and nothing is written until it is. `-canvas` sizes a new drawing; a
 file has its own canvas, and giving both is an error.
 
+## Undo and redo
+
+`u` takes back the last change to the drawing and `U` makes it again
+(`Ctrl+Z`, and `Ctrl+Y` or `Ctrl+R`).
+
+### What is kept
+
+The history is a row of whole drawings, the drawing as it was after each
+change (`diagram.Snapshot`), and the editor goes back and forth along it
+(`history.go`). It is not a list of commands that each know how to take
+themselves back.
+
+- **Why whole drawings.** A change reaches further than the shapes it was
+  made to: a move routes lines again, a delete frees the ends that were on
+  the box, a paste snaps and attaches what it lands on. A command that had
+  to take itself back would have to keep all of that, and every new command
+  would have to get it right. A snapshot has everything by construction:
+  every shape with its ID, in order, and for each line end the box, the
+  side, whether it comes from inside and how far along it is. So a deleted
+  box comes back under its own ID with its lines attached exactly as they
+  were, and nothing is worked out again on the way.
+- **Groups and locks** are part of each shape (see Groups and locks), so
+  grouping, ungrouping, locking and unlocking are steps like any other,
+  and a group that is moved, resized or deleted comes back as the group
+  it was, with the lines inside it and out of it attached as they were.
+  `TestNestedGroupMovedUngroupedAndUndone` and `TestUndoGroupsAndLocks`
+  go through all of these and back.
+- **The grid and the guides** are in the snapshot beside the shapes (see
+  Grid, guides and rulers), so a guide put down or taken away, the grid
+  turned on or off, its spacing and the rulers are steps too. Whatever is
+  in the file is in the snapshot, which keeps undo and the star for
+  unsaved changes saying the same thing: undo back to the drawing that
+  was saved and the star is gone. `TestGuidesAreShownAndUndone` goes
+  through them and back.
+- **What it costs.** The shapes in a snapshot are copies that are never
+  changed, so a snapshot shares with the one before it every shape that is
+  the same in both (`Document.Snapshot(prev)`). A step takes room for the
+  shapes that changed and for a list of all of them, 16 bytes a shape. The
+  last 1000 steps are kept (`maxHistory`), and fewer in a drawing of more
+  than 4000 shapes, where the lists are what counts: about 64 MB at the
+  most.
+- **Going back.** `Document.Restore` makes the document the drawing of a
+  snapshot. A shape that is in both stays the same object and is given
+  back what it had, so nothing that holds a shape is left holding a stale
+  one.
+- **IDs.** The count of IDs goes back with the drawing. A shape drawn
+  after an undo gets the ID it would have got if what was undone had never
+  been drawn, and the file shows nothing of it. An ID is still never used
+  for two shapes that exist in the same history: what was undone is gone
+  for good when something else is drawn.
+
+### What is a step
+
+Nothing counts changes, as nothing does for the star (see Files). When a
+key has been handled and the editor is back in NORMAL mode, the drawing is
+compared with the one the history has for now, and if it differs it is the
+next step (`Editor.record`). The comparison is by shape and stops at the
+first difference; in a drawing of 4000 shapes it takes about 0.1 ms a key.
+
+- Every command that changes the drawing can be undone without knowing
+  about undo, and so can the next one that is written. All a command adds
+  is a name for the status line (`did`).
+- A change made in several keys is one step: a move from `m` to `Enter`,
+  a label from `e` to `Esc`.
+- A change that is taken back before it is finished, by `Esc` in a move or
+  `Ctrl+C` in a label, is no step, and neither is one that comes to
+  nothing, like a move there and back.
+- Moving the cursor, selecting, copying, saving and exporting do not
+  change the drawing and are no steps.
+- A new box and the label typed into it are two steps, though the keys
+  never pass through NORMAL mode between them: the box is recorded when it
+  is placed. Taking back a label that went wrong should not take the box
+  with it.
+- Opening a drawing is always a step, also when the drawing opened is the
+  same as the one that was open: it is in another file.
+- A change made after an undo is the end of the history from then on.
+  What was undone can no longer be redone.
+
+The keys are commands in NORMAL mode only. While a text or label is typed
+`u` is a letter, and what is being typed is not in the history until it is
+finished; `Ctrl+C` is what puts it back.
+
+### Where undo leaves the editor
+
+A step keeps where the editor was just before its change began and just
+after it was finished: the cursor, the view and the selection (`place`).
+Undo goes to the first and redo to the second. So what changes is in
+sight, wherever the cursor has gone since, and it is selected if it was:
+`d` and then `u` leaves the box selected as it was before `d`.
+
+That is also what makes the screen after an undo the same as the screen
+before the change, cell for cell above the status line and with the cursor
+in the same place. `TestUndoAllTheWayBackAndRedoAllTheWayForward` makes
+every kind of change in turn, then goes all the way back and all the way
+forward, and compares the screen and the drawing at every step in both
+directions.
+
+### Undo and files
+
+- Whether there are changes to save is still whether the drawing differs
+  from the file (see Files), so undo needs no rule of its own. Back past a
+  save, the drawing is not the one in the file and the star shows; forward
+  again to what was saved, it does not. Undo never writes a file.
+- Each step knows which file its drawing belongs to (`filing`: the name,
+  the drawing as it was last saved there, the files it was exported to).
+  Opening a drawing starts a new one. Undoing the open goes back to the
+  drawing that was open, in its file, with the changes that were not saved
+  in it, also those that were given up with `y` when the other drawing was
+  opened; redo goes to the other drawing in its file, under the name it
+  was last saved as.
+- A drawing in the history may stop being what its file holds while the
+  editor is somewhere else in the history: another drawing is saved under
+  its name, or exported over it. Every write looks for such drawings
+  (`Editor.wrote`). They have changes to save from then on, and saving
+  them there asks first, like saving over any file the drawing did not
+  come from.
+- A drawing named on the command line is opened before the first key and
+  is where the history begins.
+- The history is in memory. It is not in the file and is gone when the
+  editor quits.
+
+`TestRandomKeys` presses undo and redo among its random keys and keeps a
+list of its own of what the drawing was after each step; in NORMAL mode the
+drawing is the one that list has for the place the history is at, to the
+last attachment.
+
 ## Export
 
 `diagram.PlainText` gives a picture of shapes as text. It is the raster
@@ -896,12 +1453,14 @@ line:
 
 | Mode | Entered by | Keys |
 | --- | --- | --- |
-| NORMAL | | arrows move, a modifier makes them jump; letters are commands |
+| NORMAL | | arrows move, a modifier makes them jump; letters are commands; `u` undoes and `U` redoes |
 | BOX, LINE | `b`, `l` | arrows move the far end, Enter or the same letter places, Esc cancels; for a line, Tab bends it the other way and `>` and `<` put an arrow head on its end and its start |
 | TEXT, LABEL | `t`, `e`, placing a box | characters are typed, Enter starts a new line, arrows, Home and End move the caret, Esc finishes, Ctrl+C puts back what was there |
 | AREA | `v` | arrows move the far corner, Enter or `v` adds what is inside to the selection, Esc cancels |
 | MOVE | `m` | arrows move the selection, Enter or `m` finishes, Esc puts it back |
 | RESIZE | `r` | arrows move a corner or point, Tab takes the next one, Enter or `r` finishes, Esc puts it back |
+| TIDY | `T` with two or more shapes selected | `l` `r` `t` `b` `c` `m` align, `a` `d` spread, `w` `h` `s` set sizes; any other key cancels |
+| GRID | `#` | `g` grid on or off, `c` `r` a guide on the column or row of the cursor, `u` rulers, `s` then the spacing typed as in SAVE; any other key cancels |
 | QUIT | `q` with changes that are not saved | `y` quits, `w` saves first, any other key stays |
 | SAVE | `w` in a drawing with no file, `W` | characters are typed into the name, Enter saves, Esc cancels; arrows, Home and End move the caret, Ctrl+U clears up to it |
 | OPEN | `o` | the same, and Enter opens. With changes that are not saved it asks first: `y` goes on, `w` saves first |
@@ -913,8 +1472,9 @@ it will look; cancelling restores the old content.
 Enter is a new line while typing, since a label is often more than one line,
 so it cannot also mean done as it does in the other modes. Esc is done, as
 leaving a mode, and keeps what was typed: finishing is what nearly every
-label ends with, and with no undo a key that throws the typing away must not
-be the one pressed by habit. Putting the old content back is Ctrl+C.
+label ends with, and since what is typed is not in the history until it is
+finished, a key that throws the typing away must not be the one pressed by
+habit. Putting the old content back is Ctrl+C.
 
 The caret is a position in the typed characters. The arrow keys, Home and End
 (Ctrl+A and Ctrl+E where a keyboard has no such keys) move it; characters,
@@ -936,7 +1496,11 @@ leave the canvas it is refused, the same as typing past the edge.
 The selection is not a mode. In NORMAL mode `s`, `a` and `Esc` change it, `d`
 deletes it, `c`, `x` and `+` copy, cut and duplicate it, `1` to `5` set the
 style of its boxes, `>` and `<` put an arrow head on the end and the start
-of its lines or take it off, and `p` pastes and selects what it pasted.
+of its lines or take it off, `g` groups it and `G` ungroups it by one
+level, `k` locks it, and `p` pastes and selects what it pasted. `K`
+unlocks the locked shape under the cursor.
+`u` and `U` undo and redo whatever of this changed the drawing, and put
+the selection back as it was.
 While there is a selection the status line counts it and lists the keys
 that act on it instead of the drawing keys. Starting a new shape lets go of
 it.

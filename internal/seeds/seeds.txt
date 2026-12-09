@@ -1,0 +1,12 @@
+# The seeds that the tests of random cases have been run with. Every such
+# test passes with every seed here:
+#
+#     MINIDRAW_SEED=list go test -v -timeout 30m -run 'TestRandomTidying|TestRandomKeysWith|TestRandomLanding|TestMarkTakesAStepBack' ./internal/...
+#
+# A seed that is tried goes in here, so that it is tried again next time.
+
+1 2 3 4 5 6 7 8 9 10 11 12 13 14
+
+# The seed that the test of random keys with groups runs with by default.
+# Those of the other tests (4, 11, 1, 6 and 13) are among the ones above.
+23

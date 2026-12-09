@@ -288,6 +288,13 @@ func TestOnARealTerminal(t *testing.T) {
 	tm.waitForStatus(" NORMAL  10,2  1 selected │ ")
 	tm.send("\x1b[3~")
 	tm.waitForStatus(" NORMAL  10,2 │ Deleted line")
+
+	// Ctrl-Z reaches the editor as a key, and undoes, instead of
+	// stopping the program as it does in a shell; Ctrl-Y redoes.
+	tm.send("\x1a")
+	tm.waitForStatus(" NORMAL  10,2  1 selected │ Undid delete: U redoes it")
+	tm.send("\x19")
+	tm.waitForStatus(" NORMAL  10,2 │ Redid delete: u undoes it")
 	tm.send("\x1b[D")
 	tm.waitForStatus(" NORMAL  9,2 │ ")
 

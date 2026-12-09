@@ -15,7 +15,7 @@ are covered by tests.
 - [x] Clean quit: `q` or Ctrl-C, asking first when there are changes that are not saved; the terminal is restored on quit, on a kill signal and on a crash
 - [x] Shapes kept as objects with stable IDs, never as painted characters
 
-## 2. Drawing (done)
+## 2. Drawing
 
 - [x] Box: `b` marks one corner, move, `Enter` or `b` marks the other
 - [x] Box label: typed straight after placing the box, centred; `Enter` starts a new line and `Esc` is done
@@ -24,6 +24,7 @@ are covered by tests.
 - [x] Labels and text take characters two cells wide (Chinese, Japanese, Korean, emoji) and characters of several code points (a letter and its accent, joined emoji, flags); labels are centred, broken and cut by the cells they take
 - [x] Half a character is never shown: not where a box hides one of its cells, not at the edge of the screen, not under a text put over one cell
 - [x] On a terminal that measures an emoji differently, only that emoji is drawn wrong; the rest of the row stays in place
+- [ ] A skin tone measured as part of the character before it only where that character can take one (now: after any arrow, box-drawing character or other symbol from U+2190 to U+2BFF it is counted as part of it and given no cells, where a terminal draws an emoji of two; the selector for emoji style makes such a character two cells the same way)
 - [x] Container title: a box with boxes inside shows its label top left, just under its top edge, instead of centred
 - [x] The title takes that place by itself, whichever was drawn first: a container drawn around boxes, or a box put inside a labelled one
 - [x] The title is still the box's label: `e` on the container edits it
@@ -41,13 +42,19 @@ are covered by tests.
 - [x] The shape being placed is previewed, highlighted, exactly as placing will leave it
 - [x] Pasted text is typed into a text or label and never run as commands
 
-## 3. Testing without a keyboard (done)
+## 3. Testing without a keyboard
 
 - [x] Key scripts (`b<Right*12><Enter>`), run through the same decoding as real keys
 - [x] Terminal emulator that rebuilds the screen from the program's output, read back as text
 - [x] `minidraw -play SCRIPT -size WxH` prints the final screen and exits; `-cursor` marks the cursor's cell
 - [x] `minidraw -play SCRIPT FILE` starts the script on the drawing in a file, and `w` in the script saves it
 - [x] End-to-end test on a real pseudo-terminal: raw mode, resize, signals, restore
+- [x] Tests that make up random cases from a seed: tidying, keys with groups, with tidying and with the grid, landing on the grid, a step taken back. Each runs with one seed by default, `MINIDRAW_SEED=N` gives it another, and `MINIDRAW_SEED=list` runs it with every seed in `internal/seeds/seeds.txt`, each as a test of its own
+- [x] The list holds the seeds those tests have been run with (1 to 14 and 23), and every one of the tests passes with every one of them; a seed that is tried is added
+- [x] The tests of random keys make the groups they are about themselves: a group inside a group at the start of every round in the one with groups, a group of two in the ones with tidying and with the grid, and another when none is left
+- [x] The whole suite passes with the race detector on (`go test -race ./...`)
+- [ ] Every count that such a test checks made by the test itself (now: some still depend on the seed. On the worst seed of the list the test with groups undoes 150 changes where it wants 100, the test of a step taken back sees 4 steps go further than asked where it wants 2, and random tidying keeps 40 straight lines straight by sliding where it wants 25)
+- [ ] The list of seeds run from one short command or as part of `go test ./...` (now: a long `-run` pattern from the README, about 8 minutes, with `-timeout 30m`)
 
 ## 4. Editing shapes
 
@@ -59,7 +66,13 @@ are covered by tests.
 - [x] Move the selection with the arrow keys (`m`); it stops at the canvas edge as one; `Esc` puts it back
 - [x] Resize a box by any corner (`r`, `Tab` for the next corner); several selected boxes change by the same amount
 - [x] Move the end or a corner of a line (`r`, `Tab` for the next point); the rest of the line follows and stays straight
-- [ ] Undo and redo
+- [x] Undo (`u`, `Ctrl+Z`) and redo (`U`, `Ctrl+Y`, `Ctrl+R`) for every change to the drawing: drawing, moving, resizing, deleting, cutting, pasting, duplicating, editing a label or text, styles, arrow heads, moving a line end on or off a box, opening another drawing
+- [x] A change is one step however many keys it took; one that was given up or came to nothing is none; a box and its label are two
+- [x] A shape that comes back is the same shape: a deleted box comes back with the lines that were attached to it attached again, on the same sides and cells
+- [x] Undo and redo put the cursor, the view and the selection back where they were when the change was made, and the status line names the change
+- [x] Undo back past a save leaves the drawing with changes to save, and redo forward to it with none; undoing an open brings back the drawing that was open, in its file, with what was not saved
+- [ ] Undo while a text or label is being typed (now: the typing is one step when it is finished; until then `Ctrl+C` puts back what was there)
+- [ ] Undo history that outlasts the editor (now: the last 1000 changes, kept until it quits)
 - [x] Move the caret inside a text or label while typing: arrow keys, `Home` and `End`; characters go in at the caret, `Backspace` and `Delete` take them out there
 - [x] Resizing a box breaks its label into rows again for the new size
 - [x] The status line says which part of a label is cut: while it is typed, while its box is resized, and when the box is selected
@@ -77,6 +90,37 @@ are covered by tests.
 - [x] Lines join boxes of every style, in the nearest character there is where the exact join does not exist
 - [x] Shapes copied together stay together: a line copied with its boxes ends on the copies
 - [x] A paste never lands exactly on a shape just like it (it steps aside) or off the canvas, and pasting with nothing copied only says so
+- [x] Group the selection (`g`): one `s` on any shape of a group picks all of it, `a` adds or takes out all of it, an area takes all of it or none
+- [x] A group is moved, deleted, cut, copied, pasted, duplicated and styled as one; copies of a group are a group of their own; a line to a box outside the group stays attached
+- [x] Groups inside groups: a group grouped with other shapes or groups is inside the new group
+- [x] Ungroup (`G`) one level at a time: the outermost group goes, what was in it stays selected, and the groups inside it are still groups
+- [x] Resize a group as one (`r`): a corner of the area it takes up moves, and every shape keeps its place in it in proportion, lines routed again
+- [x] Lock the selection (`k`): a locked shape cannot be selected, moved, resized, edited, copied or deleted; `K` on it unlocks it. A group is locked as a whole
+- [x] Groups and locks are kept in the file, and grouping, ungrouping, locking and unlocking are undone and redone like any other change
+- [x] A line that is in a group stays attached to a box outside the group when the group is moved or resized; its other end goes along if it is free
+- [x] Align the selected shapes (`T`, then `l`, `r`, `t`, `b`): left, right, top or bottom edges in line with the one furthest out
+- [x] Centre them on one column (`T` `c`) or one row (`T` `m`)
+- [x] Spread them evenly across (`T` `a`) or down (`T` `d`): the two at the ends stay, the gaps between the others are the same
+- [x] Make boxes and groups the same width, height or size (`T`, then `w`, `h`, `s`): that of the largest, from the top left corner
+- [x] Tidying takes a group as one shape, leaves what is locked where it is, and has the connectors follow; a connector that was straight stays straight where it can
+- [x] Each way of tidying is one change for undo and redo
+- [ ] Tidy by the shape picked first or last instead of the outermost edge or the largest size, and to a gap or a size that is typed
+- [x] A grid that is turned on and off (`#` `g`), with a spacing that can be set (`#` `s`, columns x rows; 4x2 to start with): while it is on, a box and a line are drawn from grid line to grid line, a move stops with the top left corner of the selection on the grid, and a resize takes the corner, or the point of a line, to the next line
+- [x] A line begun on a box or beside one starts there and is attached, grid or not, and an attached end slides along its side from cell to cell
+- [x] Guides on a column or a row (`#` `c`, `#` `r` at the cursor; the same key there removes one): corners and line ends stop at them, and a selection that is moved stops with either edge on one
+- [x] Rulers along the top and the left edge (`#` `u`), with the guides marked on them and the cursor's column and row picked out
+- [x] The grid, its spacing, the rulers and the guides are saved with the drawing, and each change to them is one change for undo and redo
+- [x] A step on the grid goes all the way to the next line or is not taken, and the status line says why
+- [x] A group that is nothing but lines held by a box outside it is moved on the grid by their free ends, which are all that moves
+- [ ] Move such a group towards the box that holds it by a step on the grid that would take a free end into the box (now: the step is not taken; with the grid off it goes)
+- [ ] Guides that stay on while the grid is off (now: one switch for both; a spacing of 1x1 leaves the guides alone)
+- [ ] Put the shapes that are there onto the grid in one go (now: each lands when it is next moved or resized)
+- [ ] Texts and pasted shapes start on the grid (now: where the cursor is; they land when moved)
+- [ ] Move a guide, and remove all guides at once (now: remove it and put another down)
+- [ ] The edges and centres of other shapes as lines to land on
+- [ ] Turn the grid off for one move without leaving the move (now: `Esc`, `#` `g`, and start again)
+- [ ] Select one shape inside a group without ungrouping it (now: ungroup first; `e` edits a label or text in a group where it is)
+- [ ] A mark on the canvas for what is locked, and a way to unlock everything at once (now: the status line says a shape is locked when a key would have picked it, and `K` unlocks one at a time)
 - [ ] Bring to front, send to back
 - [ ] Lines with more than one corner, drawn point by point
 - [ ] Keep the title row clear: a box placed in a container's title row is moved down a row or refused, so the title never overwrites an edge
@@ -112,7 +156,9 @@ are covered by tests.
 
 - [x] Save to and load from a file given on the command line: `minidraw FILE` opens it, or starts a new drawing under that name if there is no such file; `w` saves
 - [x] File format that is readable and diffs well in version control: text, one shape to a line, IDs that stay the same from save to save
-- [x] The file keeps everything: shapes in drawing order, places and sizes, border styles, labels and texts as typed, line routes, arrow heads, attachments, canvas size
+- [x] The file keeps everything: shapes in drawing order, places and sizes, border styles, labels and texts as typed, line routes, arrow heads, attachments, groups, locks, canvas size, the grid and the guides
+- [x] A drawing with groups or locks is format 2; one with neither is still written as format 1, unchanged, and opens in an older minidraw
+- [x] A drawing with a grid that is on or has another spacing, with rulers or with guides is format 3; one without is still written as format 1 or 2
 - [x] A file that was saved, opened and saved again without a change is the same file, byte for byte
 - [x] Labels and text come back as they were typed, code point for code point: quotes, backslashes, line breaks, accents apart from their letters, wide characters
 - [x] Save from inside the editor (`w`, `Ctrl+S`), with the name typed in the status line if the drawing has none

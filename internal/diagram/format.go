@@ -3,6 +3,7 @@ package diagram
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -31,6 +32,32 @@ import (
 // so a file cannot say one thing with its numbers and another with its
 // words. Decode refuses an end that is not on the border of its box.
 //
+// A shape that is locked has "locked" as the last word of its line. After
+// the shapes comes a line for each group, with its own number and the
+// numbers of what is in it, shapes and other groups:
+//
+//	text 4 at 4,8 "calls the \"db\"" locked
+//	group 5 of 1 2 3
+//	group 7 of 5 6
+//
+// A file that has either is format 2, and its first line says so; a
+// drawing with no group and no lock is written as format 1, as it always
+// was, so that an older minidraw still reads it.
+//
+// The grid and the guides come after the canvas, before the shapes: the
+// spacing of the grid as COLUMNSxROWS and whether it is on, whether the
+// rulers show, and a line for each guide:
+//
+//	canvas 400x200
+//	grid 4x2 on
+//	ruler on
+//	guide column 20
+//	guide row 12
+//
+// A drawing that has any of them is format 3. One whose grid is as it is
+// in a new drawing, off and 4x2 with no rulers, and that has no guides
+// has none of these lines and is written as format 1 or 2.
+//
 // The last line is "end". A file without it was not written out in full,
 // and is refused instead of being opened with the shapes it happens to
 // hold.
@@ -39,8 +66,13 @@ import (
 const MaxSide = 10000
 
 const (
-	formatName    = "minidraw"
-	formatVersion = 1
+	formatName = "minidraw"
+	// formatVersion is the newest format there is: the one that has a
+	// grid and guides. formatGroups has groups and locks and no more, and
+	// formatPlain has none of these.
+	formatVersion = 3
+	formatGroups  = 2
+	formatPlain   = 1
 	formatEnd     = "end"
 
 	// maxDigits keeps every number in a file far inside an int.
@@ -67,7 +99,33 @@ func (e *FormatError) Error() string {
 // gives the same text, and Decode gives the drawing back from it.
 func (d *Document) Encode() []byte {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "%s %d\ncanvas %dx%d\n\n", formatName, formatVersion, d.w, d.h)
+	groups := members(d.shapes)
+	version := formatPlain
+	if len(groups) > 0 || slices.ContainsFunc(d.shapes, Shape.Locked) {
+		version = formatGroups
+	}
+	plain := Grid{X: DefaultGridX, Y: DefaultGridY}
+	if d.grid != plain || len(d.guides[Across])+len(d.guides[Down]) > 0 {
+		version = formatVersion
+	}
+	fmt.Fprintf(&b, "%s %d\ncanvas %dx%d\n", formatName, version, d.w, d.h)
+	if g := d.grid; g.On || g.X != plain.X || g.Y != plain.Y {
+		state := "off"
+		if g.On {
+			state = "on"
+		}
+		fmt.Fprintf(&b, "grid %dx%d %s\n", g.X, g.Y, state)
+	}
+	if d.grid.Ruler {
+		b.WriteString("ruler on\n")
+	}
+	for _, at := range d.guides[Across] {
+		fmt.Fprintf(&b, "guide column %d\n", at)
+	}
+	for _, at := range d.guides[Down] {
+		fmt.Fprintf(&b, "guide row %d\n", at)
+	}
+	b.WriteByte('\n')
 	for _, s := range d.shapes {
 		switch s := s.(type) {
 		case *Box:
@@ -94,6 +152,24 @@ func (d *Document) Encode() []byte {
 			}
 		case *Text:
 			fmt.Fprintf(&b, "text %d at %d,%d %s", s.id, s.At.X, s.At.Y, quote(s.Content))
+		}
+		if s.Locked() {
+			b.WriteString(" locked")
+		}
+		b.WriteByte('\n')
+	}
+	// The groups, and what is in each, in the order of their numbers.
+	var ids []ID
+	for g := range groups {
+		ids = append(ids, g)
+	}
+	slices.Sort(ids)
+	for _, g := range ids {
+		fmt.Fprintf(&b, "group %d of", g)
+		in := slices.Clone(groups[g])
+		slices.Sort(in)
+		for _, m := range in {
+			fmt.Fprintf(&b, " %d", m)
 		}
 		b.WriteByte('\n')
 	}
@@ -142,13 +218,13 @@ func Decode(data []byte) (*Document, error) {
 	first := used[0]
 	version, ok := strings.CutPrefix(lines[first], formatName+" ")
 	if !ok {
-		return fail(first, "not a minidraw drawing: its first line is not %q", fmt.Sprintf("%s %d", formatName, formatVersion))
+		return fail(first, "not a minidraw drawing: its first line is not %q", fmt.Sprintf("%s %d", formatName, formatPlain))
 	}
 	switch v, ok := number(strings.TrimSpace(version)); {
 	case !ok || v < 1:
 		return fail(first, "not a minidraw drawing: %q is not a format number", clipWord(version))
 	case v > formatVersion:
-		return fail(first, "this is format %d, written by a newer minidraw; this one reads format %d", v, formatVersion)
+		return fail(first, "this is format %d, written by a newer minidraw; this one reads up to format %d", v, formatVersion)
 	}
 	last := used[len(used)-1]
 	if lines[last] != formatEnd || len(used) < 2 {
@@ -192,11 +268,19 @@ func Decode(data []byte) (*Document, error) {
 		if err != nil {
 			return nil, err
 		}
+		if set, err := r.setting(p); err != nil {
+			return nil, err
+		} else if set {
+			continue
+		}
 		if err := r.shape(p); err != nil {
 			return nil, err
 		}
 	}
 	if err := r.attach(); err != nil {
+		return nil, err
+	}
+	if err := r.group(); err != nil {
 		return nil, err
 	}
 	return d, nil
@@ -219,6 +303,19 @@ type reader struct {
 	// ends are the line ends that name a box, to be attached when all the
 	// boxes have been read: a line may come before its box.
 	ends []pendingEnd
+	// groups are the groups read so far, to be made when all the shapes
+	// have been read, and grouped says where each of them is.
+	groups  []pendingGroup
+	grouped map[ID]int
+	// gridAt and rulerAt are the lines that say what the grid is and
+	// whether the rulers show, counted from 1, or 0 if there is none yet.
+	gridAt, rulerAt int
+}
+
+type pendingGroup struct {
+	id ID
+	in []ID
+	at int // the line of the file, counted from 0
 }
 
 type placed struct {
@@ -233,16 +330,83 @@ type pendingEnd struct {
 	at   int // the line of the file, counted from 0
 }
 
+// setting reads a line that is about the grid: its spacing and whether it
+// is on, whether the rulers show, or where a guide is. It reports whether
+// the line was one of those.
+func (r *reader) setting(p *lineParser) (bool, error) {
+	onOff := func() (bool, error) {
+		switch {
+		case p.accept("on"):
+			return true, p.done()
+		case p.accept("off"):
+			return false, p.done()
+		}
+		return false, p.errf(`expected "on" or "off", found %s`, p.found())
+	}
+	switch {
+	case p.accept("grid"):
+		if r.gridAt != 0 {
+			return true, p.errf(`there is a "grid" on line %d already`, r.gridAt)
+		}
+		r.gridAt = p.line + 1
+		x, y, ok := 0, 0, false
+		if word, isWord := p.word(); isWord {
+			if x, y, ok = twoNumbers(word, "x"); !ok {
+				p.next--
+			}
+		}
+		if !ok {
+			return true, p.errf(`expected the spacing of the grid as COLUMNSxROWS, such as "%dx%d", found %s`, DefaultGridX, DefaultGridY, p.found())
+		}
+		if x < 1 || y < 1 || x > MaxSpacing || y > MaxSpacing {
+			return true, p.errf("a grid of %dx%d cannot be: %v", x, y, ErrSpacing)
+		}
+		on, err := onOff()
+		r.doc.grid.X, r.doc.grid.Y, r.doc.grid.On = x, y, on
+		return true, err
+	case p.accept("ruler"):
+		if r.rulerAt != 0 {
+			return true, p.errf(`there is a "ruler" on line %d already`, r.rulerAt)
+		}
+		r.rulerAt = p.line + 1
+		on, err := onOff()
+		r.doc.grid.Ruler = on
+		return true, err
+	case p.accept("guide"):
+		axis, what := Across, "column"
+		switch {
+		case p.accept("column"):
+		case p.accept("row"):
+			axis, what = Down, "row"
+		default:
+			return true, p.errf(`expected "column" or "row", found %s`, p.found())
+		}
+		at, err := p.number("the number of the " + what)
+		if err != nil {
+			return true, err
+		}
+		added, err := r.doc.AddGuide(axis, at)
+		switch {
+		case err != nil:
+			return true, p.errf("a guide on %s %d is off the canvas, whose last %s is %d", what, at, what, r.doc.size(axis)-1)
+		case !added:
+			return true, p.errf("there is a guide on %s %d already", what, at)
+		}
+		return true, p.done()
+	}
+	return false, nil
+}
+
 // shape reads one shape and adds it to the document.
 func (r *reader) shape(p *lineParser) error {
 	kind, ok := p.word()
 	if !ok {
-		return p.errf(`expected "box", "line" or "text", found %s`, p.found())
+		return p.errf(`expected "box", "line", "text", "group", "grid", "ruler" or "guide", found %s`, p.found())
 	}
 	switch kind {
-	case "box", "line", "text":
+	case "box", "line", "text", "group":
 	default:
-		return p.errf(`expected "box", "line" or "text", found %q`, clipWord(kind))
+		return p.errf(`expected "box", "line", "text", "group", "grid", "ruler" or "guide", found %q`, clipWord(kind))
 	}
 	n, err := p.number("the number of the " + kind)
 	if err != nil {
@@ -255,6 +419,28 @@ func (r *reader) shape(p *lineParser) error {
 	name := fmt.Sprintf("%s %d", kind, id)
 	if was, ok := r.at[id]; ok {
 		return p.errf("%s: the number %d is already used on line %d", name, id, was.line+1)
+	}
+	if was, ok := r.grouped[id]; ok {
+		return p.errf("%s: the number %d is already used on line %d", name, id, was+1)
+	}
+	if kind == "group" {
+		g := pendingGroup{id: id, at: p.line}
+		if err := p.want("of"); err != nil {
+			return err
+		}
+		for first := true; first || p.next < len(p.toks); first = false {
+			m, err := p.number("the number of a shape or group in the group")
+			if err != nil {
+				return err
+			}
+			g.in = append(g.in, ID(m))
+		}
+		if r.grouped == nil {
+			r.grouped = map[ID]int{}
+		}
+		r.groups, r.grouped[id] = append(r.groups, g), p.line
+		r.doc.lastID = max(r.doc.lastID, id)
+		return nil
 	}
 
 	var s Shape
@@ -378,6 +564,7 @@ func (r *reader) shape(p *lineParser) error {
 			return p.errf("%s: %v", name, err)
 		}
 	}
+	s.member().locked = p.accept("locked")
 	if err := p.done(); err != nil {
 		return err
 	}
@@ -422,6 +609,55 @@ func (r *reader) attach() error {
 		default:
 			return fail("runs along the border of box %d at %d,%d and does not meet it", b.id, at.X, at.Y)
 		}
+	}
+	return nil
+}
+
+// group puts the shapes in the groups that the file has, now that every
+// shape and every group has been read: a group may come before what is in
+// it. Each group has two members or more, which are shapes and groups of
+// the file, each of them in one group only, and no group is inside itself.
+func (r *reader) group() error {
+	in := map[ID]ID{} // the group that each shape and group is in
+	for _, g := range r.groups {
+		fail := func(format string, a ...any) error {
+			return &FormatError{Line: g.at + 1, Msg: fmt.Sprintf("group %d ", g.id) + fmt.Sprintf(format, a...)}
+		}
+		for i, m := range g.in {
+			_, shape := r.at[m]
+			_, group := r.grouped[m]
+			switch {
+			case m == g.id:
+				return fail("has itself in it")
+			case slices.Contains(g.in[:i], m):
+				return fail("has %d in it twice", m)
+			case !shape && !group:
+				return fail("has %d in it, and the file has no shape or group with that number", m)
+			case in[m] != 0:
+				return fail("has %d in it, which is in group %d already (line %d)", m, in[m], r.grouped[in[m]]+1)
+			}
+			in[m] = g.id
+		}
+		if len(g.in) < 2 {
+			return fail("has only %d in it: a group is two or more shapes or groups", g.in[0])
+		}
+	}
+	for _, g := range r.groups {
+		for up, n := in[g.id], 0; up != 0; up, n = in[up], n+1 {
+			if up == g.id {
+				return &FormatError{Line: g.at + 1, Msg: fmt.Sprintf("group %d is inside itself, by way of group %d", g.id, in[g.id])}
+			}
+			if n > len(r.groups) {
+				break // inside a group that is inside itself, which is said of that one
+			}
+		}
+	}
+	for _, s := range r.doc.shapes {
+		m := s.member()
+		for g := in[s.ID()]; g != 0; g = in[g] {
+			m.groups = append(m.groups, g)
+		}
+		m.groups = trimmed(m.groups)
 	}
 	return nil
 }

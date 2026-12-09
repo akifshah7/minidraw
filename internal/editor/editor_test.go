@@ -750,12 +750,16 @@ func TestRandomKeys(t *testing.T) {
 		"s", "s", "a", "v", "v", "m", "m", "r", "r", "d", "<Del>", "c", "x", "p", "p", "+",
 		"1", "2", "3", "4", "5", "<lt>", "<gt>", "<gt>",
 		"w", "w", "W", "o", "o", "o", "<C-s>", "<C-o>", "<C-u>", "E", "E", "E",
+		"u", "u", "u", "U", "U", "<C-z>", "<C-y>", "<C-r>",
+		"g", "g", "g", "G", "G", "k", "K", "K", "K",
 		"<Enter>", "<Enter>", "<Enter>", "<Esc>", "<Esc>", "<Esc>", "<BS>", "<Tab>", "<A-Enter>", "<C-j>", "<C-c>",
 		"<Home>", "<End>", "<C-a>", "<C-e>",
 		"<Resize 1x1>", "<Resize 3x2>", "<Resize 7x4>", "<Resize 20x8>", "<Resize 20x8>", "<Resize 33x13>",
 	}
 	rng := rand.New(rand.NewSource(11))
 	picked, attached, heads, opened, steps, wide, joined := 0, 0, 0, 0, 0, 0, 0
+	undone, redone, reopened := 0, 0, 0
+	locked := 0
 	// One shelf for all the rounds, so that a round can open what an
 	// earlier one saved. A few files are there from the start, under names
 	// of one key each: drawings, and files that must not be opened.
@@ -782,6 +786,12 @@ func TestRandomKeys(t *testing.T) {
 			t.Errorf("%d drawings were saved, %d opened, %d broken files refused and %d pictures exported, so those were hardly tried",
 				files.writes, opened, files.refused, files.exports)
 		}
+		if undone < 150 || redone < 40 || reopened < 10 {
+			t.Errorf("%d changes were undone and %d redone, %d of them the opening of a drawing, so those were hardly tried", undone, redone, reopened)
+		}
+		if locked < 1000 {
+			t.Errorf("shapes were seen locked %d times, so that was hardly tried", locked)
+		}
 	}()
 	// A round ends when the keys quit, which they soon do once a drawing
 	// is saved, so the rounds go on until enough keys have been pressed.
@@ -790,9 +800,23 @@ func TestRandomKeys(t *testing.T) {
 		ed.SetFiles(files)
 		s := startEditor(t, ed)
 		var script strings.Builder
+		// history is the drawing as it was after each change that undo
+		// counts, the first being the drawing at the start: what the
+		// editor has to go back and forth through.
+		history := []string{s.drawing()}
 		for i := 0; i < 400 && !s.Done(); i++ {
 			k := keys[rng.Intn(len(keys))]
 			was, asked := s.Editor.Doc(), asking(s.Editor.Mode())
+			wasNormal := s.Editor.Mode() == editor.Normal
+			undo, redo := s.Editor.History()
+			canvas := was.Bounds()
+			// What is locked, and is not a line, which follows its boxes.
+			kept := map[diagram.ID]string{}
+			for _, sh := range was.Shapes() {
+				if _, isLine := sh.(*diagram.Line); !isLine && was.Locked(sh) {
+					kept[sh.ID()] = fmt.Sprintf("%+v", sh)
+				}
+			}
 			if asked && rng.Intn(3) == 0 {
 				k = "<Enter>" // or hardly a name would ever be finished
 			}
@@ -828,6 +852,63 @@ func TestRandomKeys(t *testing.T) {
 			}
 			if c := s.Editor.Cursor(); !doc.Bounds().Contains(c) {
 				t.Fatalf("round %d: cursor %v left the canvas\nscript: %s", round, c, script.String())
+			}
+			// Undo and redo go one step along the history, to the drawing
+			// exactly as it was then, and every other key leaves the
+			// history alone or adds one step to it at the place where the
+			// drawing is, which is the end of it from then on.
+			nowUndo, nowRedo := s.Editor.History()
+			switch {
+			case wasNormal && (k == "u" || k == "<C-z>"):
+				if nowUndo != max(undo-1, 0) || nowUndo+nowRedo != undo+redo {
+					t.Fatalf("round %d: undo left %d changes to undo and %d to redo, of %d and %d\nscript: %s", round, nowUndo, nowRedo, undo, redo, script.String())
+				}
+				undone += undo - nowUndo
+			case wasNormal && (k == "U" || k == "<C-y>" || k == "<C-r>"):
+				if nowRedo != max(redo-1, 0) || nowUndo+nowRedo != undo+redo {
+					t.Fatalf("round %d: redo left %d changes to undo and %d to redo, of %d and %d\nscript: %s", round, nowUndo, nowRedo, undo, redo, script.String())
+				}
+				redone += redo - nowRedo
+			case nowUndo == undo+1 && nowRedo == 0:
+				history = append(history[:nowUndo], s.drawing())
+			case nowUndo != undo || nowRedo != redo:
+				t.Fatalf("round %d: %s left %d changes to undo and %d to redo, of %d and %d\nscript: %s", round, k, nowUndo, nowRedo, undo, redo, script.String())
+			}
+			if mode == editor.Normal {
+				if got := s.drawing(); got != history[nowUndo] {
+					t.Fatalf("round %d: with %d changes to undo and %d to redo the drawing is\n%s\nand was, at that point\n%s\nscript: %s", round, nowUndo, nowRedo, got, history[nowUndo], script.String())
+				}
+				if doc == was && doc.Bounds() != canvas {
+					reopened++ // undo or redo of the opening of a drawing
+				}
+			}
+			// The groups are groups at every step: each in one group at
+			// the most, and of two members or more. The selection is whole
+			// groups, and nothing in it is locked. What is locked is as it
+			// was, unless the key took a change back or made it again.
+			if why := misgrouped(doc); why != "" {
+				t.Fatalf("round %d: %s\n%s\nscript: %s", round, why, doc.Encode(), script.String())
+			}
+			selected := map[diagram.ID]bool{}
+			for _, sh := range s.Editor.Selected() {
+				selected[sh.ID()] = true
+			}
+			for _, sh := range doc.Shapes() {
+				if doc.Locked(sh) {
+					locked++
+				}
+				if selected[sh.ID()] && doc.Locked(sh) {
+					t.Fatalf("round %d: shape %d is locked and selected\nscript: %s", round, sh.ID(), script.String())
+				}
+				for _, o := range doc.Together(sh) {
+					if selected[sh.ID()] != selected[o.ID()] {
+						t.Fatalf("round %d: of shapes %d and %d, which are in one group, one is selected\nscript: %s", round, sh.ID(), o.ID(), script.String())
+					}
+				}
+				undoing := wasNormal && strings.Contains("u U <C-z> <C-y> <C-r>", k)
+				if before, ok := kept[sh.ID()]; ok && doc == was && !undoing && doc.Locked(sh) && fmt.Sprintf("%+v", sh) != before {
+					t.Fatalf("round %d: %s changed a locked shape from %s to %+v\nscript: %s", round, k, before, sh, script.String())
+				}
 			}
 			// Attached lines are on their boxes at every step, also half
 			// way through a move or a resize.
@@ -880,8 +961,20 @@ func TestRandomKeys(t *testing.T) {
 			if len(screen) != len(ascii) || (len(doc.Shapes()) > 0) != (len(screen) > 1) {
 				t.Fatalf("round %d: %d shapes are %d rows as on screen and %d in ASCII\nscript: %s", round, len(doc.Shapes()), len(screen), len(ascii), script.String())
 			}
+			// A row is measured as it is drawn, cell by cell. Written out
+			// as one string, a border or an arrow head would be taken to
+			// be one character with a skin tone typed right after it, so
+			// for the measuring they are other characters of one cell.
+			drawn := func(row string) string {
+				return strings.Map(func(r rune) rune {
+					if r >= 0x2500 && r <= 0x25FF && cells.Narrow(r) {
+						return '-'
+					}
+					return r
+				}, row)
+			}
 			for y := range screen {
-				if a, b := cells.StringWidth(screen[y]), cells.StringWidth(ascii[y]); a != b || a > doc.Bounds().W {
+				if a, b := cells.StringWidth(drawn(screen[y])), cells.StringWidth(ascii[y]); a != b || a > doc.Bounds().W {
 					t.Fatalf("round %d: row %d is %q, %d cells, and in ASCII %q, %d cells\nscript: %s", round, y, screen[y], a, ascii[y], b, script.String())
 				}
 			}
@@ -913,9 +1006,45 @@ func TestRandomKeys(t *testing.T) {
 	}
 }
 
-// asking reports whether a file name is typed in this mode.
+// misgrouped says what is wrong with the groups of a drawing, if anything:
+// a group that is in two groups, or one with fewer than two members.
+func misgrouped(doc *diagram.Document) string {
+	outer := map[diagram.ID]diagram.ID{}
+	in := map[diagram.ID]map[diagram.ID]bool{}
+	for _, sh := range doc.Shapes() {
+		inner := sh.ID()
+		groups := diagram.GroupsOf(sh)
+		for i, g := range groups {
+			up := diagram.ID(0)
+			if i+1 < len(groups) {
+				up = groups[i+1]
+			}
+			if was, seen := outer[g]; seen && was != up {
+				return fmt.Sprintf("group %d is in group %d and in group %d", g, was, up)
+			}
+			outer[g] = up
+			if in[g] == nil {
+				in[g] = map[diagram.ID]bool{}
+			}
+			in[g][inner] = true
+			inner = g
+		}
+		if (len(groups) == 0) != (sh.Group() == 0) || (len(groups) > 0 && sh.Group() != groups[len(groups)-1]) {
+			return fmt.Sprintf("shape %d is in the groups %v and says its outermost group is %d", sh.ID(), groups, sh.Group())
+		}
+	}
+	for g, members := range in {
+		if len(members) < 2 {
+			return fmt.Sprintf("group %d has %d member", g, len(members))
+		}
+	}
+	return ""
+}
+
+// asking reports whether something is typed in the status line in this
+// mode: a file name, or the spacing of the grid.
 func asking(mode editor.Mode) bool {
-	return mode == editor.SaveAs || mode == editor.OpenFile || mode == editor.ExportTo
+	return mode == editor.SaveAs || mode == editor.OpenFile || mode == editor.ExportTo || mode == editor.Spacing
 }
 
 // sameShapes reports whether two lists hold shapes that are the same in
@@ -1543,7 +1672,13 @@ func TestStatusLineCutsDownSensibly(t *testing.T) {
 		widths       []int
 		want         []string
 	}{
-		{"normal", box, []int{130, 125, 124, 97, 96, 87, 86, 79, 78, 71, 70, 61, 60, 53, 52, 39, 38, 31, 30, 22, 21, 13, 12, 11, 10, 7, 6, 3, 1}, []string{
+		{"normal", box, []int{160, 159, 158, 151, 150, 141, 140, 125, 124, 97, 96, 87, 86, 79, 78, 71, 70, 61, 60, 53, 52, 39, 38, 31, 30, 22, 21, 13, 12, 11, 10, 7, 6, 3, 1}, []string{
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  u undo  U redo  K unlock  # grid  w save  o open  E export  q quit  Shift+arrows jump",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  u undo  U redo  K unlock  # grid  w save  o open  E export  q quit  Shift+arrows jump",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  u undo  U redo  K unlock  w save  o open  E export  q quit  Shift+arrows jump",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  u undo  U redo  K unlock  w save  o open  E export  q quit  Shift+arrows jump",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  u undo  U redo  w save  o open  E export  q quit  Shift+arrows jump",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  u undo  U redo  w save  o open  E export  q quit  Shift+arrows jump",
 			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  w save  o open  E export  q quit  Shift+arrows jump",
 			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  w save  o open  E export  q quit  Shift+arrows jump",
 			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  w save  o open  E export  q quit",

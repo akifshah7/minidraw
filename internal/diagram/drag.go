@@ -35,6 +35,20 @@ type Drag struct {
 	// Squeezed is set by a step that was cut short because a line attached
 	// to a box had no cell left to leave it through, at the canvas edge.
 	Squeezed bool
+	// Tied is set by a step that had nothing to take anywhere: the shapes
+	// are all lines of a group that boxes outside it hold at both ends.
+	Tied bool
+	// stuck is the line that the last step to fail had no route for.
+	stuck *Line
+	// neat makes Scale keep straight lines straight, as Arrange does (see
+	// straighten). It is set for the shapes that Tidy resizes.
+	neat bool
+	// scaled is what Scale goes by, once it has been called.
+	scaled *scaling
+	// hints holds, for the lines that Scale takes along, the route each
+	// had when the drag began as it is in the frame the shapes have now.
+	// Such a line is routed from that instead of from its old route.
+	hints map[*Line][]Point
 }
 
 // heldEnd is where an attached end of a line was when a drag began: how it
@@ -91,6 +105,28 @@ func (d *Document) Drag(shapes []Shape) *Drag {
 // they were when the drag began.
 func (g *Drag) Cancel() { g.restore() }
 
+// Mark returns a function that puts the shapes, the lines that follow
+// them and the drag itself back the way they are now, so that a step taken
+// afterwards is as if it had not been taken. It is for a step that is of
+// use only if it goes all the way. Taking the same step back again would
+// not do: where the shapes started is as the user drew it, which is not
+// always how a step leaves the lines of shapes that are in that place.
+func (g *Drag) Mark() (back func()) {
+	shapes := Remember(append(slices.Clone(g.shapes), shapesOf(g.lines)...))
+	dx, dy, behind, scaled := g.dx, g.dy, g.Behind, g.scaled
+	var frame Rect
+	if scaled != nil {
+		frame = scaled.now
+	}
+	return func() {
+		shapes()
+		g.dx, g.dy, g.Behind, g.scaled = dx, dy, behind, scaled
+		if scaled != nil {
+			scaled.now = frame
+		}
+	}
+}
+
 // Move moves the shapes together by dx columns and dy rows, or as far that
 // way as they can all go, and returns how far they went. No shape leaves
 // the canvas, and they keep their places relative to each other.
@@ -105,7 +141,13 @@ func (g *Drag) Cancel() { g.restore() }
 //     along whole instead.
 //   - A line with both ends on boxes that move goes along as it is.
 //   - A line that is one of the shapes, with no end on a box that moves,
-//     is moved on its own: it comes off the boxes it is attached to.
+//     is moved on its own: it comes off the boxes it is attached to. That
+//     is how a line is taken off its boxes.
+//   - Not so a line that is in a group: it is moved because its group is,
+//     and stays attached like any other line. With one end on a box that
+//     does not move and the other free, it is routed again, and its free
+//     end goes along with the shapes. With both ends on boxes that do not
+//     move it stays as it is.
 //
 // A line that is routed again has its ends turned to the sides of their
 // boxes that face each other, where a box has gone past the other (see
@@ -116,7 +158,7 @@ func (g *Drag) Cancel() { g.restore() }
 // in its way. The same holds for a line that goes along as it is and is
 // taken across a box that does not move.
 func (g *Drag) Move(dx, dy int) (int, int) {
-	g.Squeezed = false
+	g.Squeezed, g.Tied = false, false
 	moving, picked := map[ID]bool{}, map[*Line]bool{}
 	var rigid []Shape
 	for _, s := range g.shapes {
@@ -130,9 +172,10 @@ func (g *Drag) Move(dx, dy int) (int, int) {
 			rigid = append(rigid, s)
 		}
 	}
-	// The lines that are routed again, the ones that come off their boxes,
-	// the ones that go along as they are and the ones that stay.
-	var follow, loose, along, still []*Line
+	// The lines that are routed again, those of them that have a free end
+	// which goes along, the ones that come off their boxes, the ones that
+	// go along as they are and the ones that stay.
+	var follow, tethered, loose, along, still []*Line
 	for _, s := range g.d.shapes {
 		l, ok := s.(*Line)
 		if !ok {
@@ -155,6 +198,12 @@ func (g *Drag) Move(dx, dy int) (int, int) {
 			if stays > 0 && known {
 				still = append(still, l)
 			}
+		case moves == 0 && stays > 0 && l.Group() != 0:
+			if free > 0 {
+				follow, tethered = append(follow, l), append(tethered, l)
+			} else if known {
+				still = append(still, l)
+			}
 		case moves == 0:
 			rigid = append(rigid, l)
 			if stays > 0 {
@@ -174,8 +223,22 @@ func (g *Drag) Move(dx, dy int) (int, int) {
 	// way round a box that a line among them is taking just now.
 	detours := Remember(shapesOf(along))
 	g.plain(along, g.dx, g.dy)
-	dx, dy = g.d.within(rigid, dx, dy)
+	area := Extent(rigid)
+	for _, l := range tethered {
+		// The free end has to stay on the canvas too.
+		p := g.d.freeEnd(l, shifted(g.routes[l], g.dx, g.dy))
+		if cell := (Rect{X: p.X, Y: p.Y, W: 1, H: 1}); area.Empty() {
+			area = cell
+		} else {
+			area = union(area, cell)
+		}
+	}
 	detours()
+	if area.Empty() {
+		g.Tied = true
+		return 0, 0
+	}
+	dx, dy = g.d.fit(area, dx, dy)
 
 	changed := shapesOf(slices.Concat(follow, along, still, loose))
 	for n := max(abs(dx), abs(dy)); n > 0; n-- {
@@ -194,6 +257,10 @@ func (g *Drag) Move(dx, dy int) (int, int) {
 		}
 		g.plain(along, g.dx+sx, g.dy+sy)
 		g.plain(still, 0, 0)
+		g.hints = map[*Line][]Point{}
+		for _, l := range tethered {
+			g.hints[l] = shifted(g.routes[l], g.dx+sx, g.dy+sy)
+		}
 		g.reset(follow)
 		g.face(follow)
 		stays := func(b *Box) bool { return !moving[b.id] }
@@ -344,7 +411,7 @@ func (g *Drag) face(lines []*Line) {
 			if b == nil || a.Inside || a.Box == l.Ends[1-e].Attach.Box || !g.held[l][e].faced {
 				continue
 			}
-			to := g.d.toward(l, e, g.routes[l])
+			to := g.d.toward(l, e, g.hint(l))
 			if faces(a.Side, b.Rect, to) {
 				continue
 			}
@@ -472,7 +539,7 @@ func (g *Drag) face(lines []*Line) {
 		}
 
 		// Where the other end is, along this side.
-		other := g.d.toward(t.l, t.e, g.routes[t.l])
+		other := g.d.toward(t.l, t.e, g.hint(t.l))
 		if fb := g.d.Box(fa.Box); fb != nil {
 			p := fa.Cell(fb)
 			other = Rect{X: p.X, Y: p.Y, W: 1, H: 1}
@@ -552,23 +619,35 @@ func (g *Drag) follow(lines []*Line) bool {
 	waiting := map[*Line]bool{}
 	for _, l := range lines {
 		waiting[l] = true
-		if was, ok := g.routes[l]; ok {
+		if was := g.hint(l); was != nil {
 			l.Points = append([]Point(nil), was...)
 		}
 	}
 	for _, l := range lines {
-		hint, ok := g.routes[l]
-		if !ok {
+		hint := g.hint(l)
+		if hint == nil {
 			hint = l.Points
 		}
 		delete(waiting, l)
 		pts, ok := g.d.rerouteVia(l, hint, g.apart(l, hint, waiting)...)
 		if !ok {
+			g.stuck = l
 			return false
 		}
 		g.put(l, pts)
 	}
 	return true
+}
+
+// hint returns the route that l is routed again from: the one it had when
+// the drag began, or that route as the shapes have taken it along, if it
+// is one of them and has a free end that goes with them, or nil if the
+// drag knows of none. A free end of the line is where this route has it.
+func (g *Drag) hint(l *Line) []Point {
+	if pts, ok := g.hints[l]; ok {
+		return pts
+	}
+	return g.routes[l]
 }
 
 // apart returns what a route for l, which is on the route on so far,
@@ -594,12 +673,27 @@ func (g *Drag) put(l *Line, route []Point) {
 // taken along by dx columns and dy rows.
 func (g *Drag) plain(lines []*Line, dx, dy int) {
 	for _, l := range lines {
-		pts := append([]Point(nil), g.routes[l]...)
-		for i := range pts {
-			pts[i].X, pts[i].Y = pts[i].X+dx, pts[i].Y+dy
-		}
-		l.Points = pts
+		l.Points = shifted(g.routes[l], dx, dy)
 	}
+}
+
+// shifted returns a copy of the route pts that is dx columns and dy rows
+// further on.
+func shifted(pts []Point, dx, dy int) []Point {
+	out := make([]Point, len(pts))
+	for i, p := range pts {
+		out[i] = Point{p.X + dx, p.Y + dy}
+	}
+	return out
+}
+
+// freeEnd returns the end of the route pts of l that is free, l being a
+// line with its other end on a box.
+func (d *Document) freeEnd(l *Line, pts []Point) Point {
+	if d.Box(l.Ends[0].Attach.Box) != nil {
+		return pts[len(pts)-1]
+	}
+	return pts[0]
 }
 
 // detour routes again each of the lines that passes behind one of the
@@ -618,6 +712,7 @@ func (g *Drag) detour(lines []*Line, across func(*Box) bool) bool {
 		}
 		pts, ok := g.d.rerouteVia(l, l.Points, g.apart(l, l.Points, nil)...)
 		if !ok {
+			g.stuck = l
 			return false
 		}
 		g.put(l, pts)

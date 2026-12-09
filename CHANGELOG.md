@@ -4,6 +4,256 @@ What changed, newest first. [FEATURES.md](FEATURES.md) has the whole plan.
 
 ## Unreleased
 
+### Tests of random cases on a list of seeds
+
+The tests that make up their own cases are run on the same seeds every
+time, and make the cases they are about instead of waiting for them.
+
+#### Added
+
+- `internal/seeds/seeds.txt` is the list of the seeds that the tests of
+  random cases have been run with: random tidying, random keys with
+  groups, with tidying and with the grid, landing on the grid, and a
+  step taken back. `MINIDRAW_SEED=list go test ...` runs each of them
+  with every seed in it, each seed as a test of its own, which takes
+  some minutes and wants `-timeout 30m`. `MINIDRAW_SEED=N` runs them
+  with one seed, and without it each runs with the seed it always has.
+  A seed that is tried goes into the list.
+
+#### Changed
+
+- The test of random keys with groups makes a group inside a group at
+  the start of every round, and again later when none is left. It used
+  to wait for random keys to select two things and group them, which
+  they did in a few rounds of forty, so with some seeds it saw too few
+  groups, or none inside another, and failed for that.
+- The tests of random keys with tidying and with the grid make a group
+  of two things the same way, so that there are groups to tidy and to
+  resize as one with every seed. The one with tidying also draws its
+  boxes in different sizes and picks, half the time, the way of tidying
+  that has changed the fewest drawings so far; with one seed, making
+  shapes the same height had changed too few.
+- A `MINIDRAW_SEED` that is neither a number nor `list` fails the test
+  and says so. It used to be passed over, and the test ran with its own
+  seed as if nothing had been asked.
+
+#### Fixed
+
+- With the grid on, a group that is nothing but lines held by a box
+  outside it was moved by the area the lines take up, their ends on the
+  box included, so the free ends, which are all that moves, stopped
+  beside the grid lines. They go to the grid line now. The tests with the grid found it once
+  they made their own groups.
+- A step on the grid that would have taken such a free end into the box
+  holding its line was made, with the end pushed back out and left off
+  the grid. It is not made now, and the status line says there is no
+  room.
+
+### Grid, guides and rulers
+
+A grid that shapes land on, guides to bring them up to, and rulers to see
+where they are.
+
+#### Added
+
+- `#` waits for a key that says what to do about the grid, and the status
+  line lists the keys and says what the grid is. Any key that is not one
+  of them leaves everything as it is.
+- `#` `g` turns the grid on or off. It has a line on every 4th column and
+  every 2nd row, and `#` `s` sets another spacing: type columns x rows,
+  such as `8x4`, or one number for both, each from 1 to 1000. Its points
+  show as dots where the canvas is empty.
+- With the grid on, what is drawn, moved and resized lands on it. `b`
+  starts on the grid point nearest the cursor, and the arrow keys take
+  the other corner from one grid line to the next. `l` does the same,
+  except that a line begun on a box or beside one starts there and is
+  attached as before. In `m` the selection goes until its left edge, or
+  its top, is on the next line; of a group that is only lines held by
+  boxes outside it, the free ends are what goes there. In `r` the corner goes to the next line:
+  the corner of the box the cursor is on, of the area a group takes up,
+  or the end or corner of a line. With Shift a key goes as far as a jump
+  and on to a line.
+- `#` `c` puts a guide on the column the cursor is on and `#` `r` on its
+  row; the same key there takes it away. A guide is a dotted line behind
+  the shapes. Corners and line ends stop at it as at a grid line, and a
+  selection that is moved stops when either of its edges is on it.
+- `#` `u` shows rulers: the columns along the top, every tenth with its
+  number and every fifth with a tick, and the number of each row down the
+  left. Guides are marked on them, and the column and row of the cursor
+  are picked out.
+- The spacing, whether the grid is on, the rulers and the guides are
+  saved with the drawing, on lines of their own after the canvas, and are
+  there when it is opened. A drawing that has any of them is format 3
+  (`minidraw 3` on its first line).
+- Each of these is a change like any other: `u` takes back a guide that
+  was put down or taken away, the grid turned on or off, a new spacing
+  and the rulers, `U` makes it again, and the status line names it, as in
+  `Undid add guide: U redoes it`. They count as changes that have not
+  been saved.
+- A step on the grid that cannot go all the way to the next line, because
+  a shape would leave the canvas, a box would be smaller than 2 by 2, a
+  line would have no room or its free end would be pushed back out of
+  the box that holds it, is not taken at all, and the status line says
+  so. Where there is no line left that way, it says that.
+
+#### Changed
+
+- A drawing whose grid is off and 4x2, with no rulers and no guides, is
+  written as format 1 or 2, byte for byte as before.
+- The fullest reminder of the keys in NORMAL mode lists `# grid` and
+  needs 159 columns; the ones before it are unchanged.
+- A file with a line that is none of the kinds there are is refused with
+  a message that lists `grid`, `ruler` and `guide` among them.
+
+### Tidy layout
+
+Several shapes are put in line, spread evenly or made one size with two
+keys.
+
+#### Added
+
+- `T` with two or more shapes selected waits for a key that says how to
+  tidy them, and the status line lists the keys. Any key that is not one
+  of them leaves the selection as it is.
+- `l`, `r`, `t` and `b` put the left, right, top or bottom edges in line
+  with the edge that is furthest out. `c` puts the centres in one column
+  and `m` in one row: the middle of the area the shapes take up together.
+- `a` spreads the shapes evenly across and `d` down. The first and the
+  last stay where they are and the others are put between them with the
+  same gap from each to the next. Gaps that cannot be the same differ by
+  one cell. It takes three shapes or more.
+- `w`, `h` and `s` make boxes and groups as wide as the widest of them,
+  as tall as the tallest, or both. Each grows from its top left corner.
+  Texts and lines have no size to set and are left as they are.
+- A group is one shape for all of these: it is put in line by the area
+  that all of it takes up, it moves whole, and it is resized as `r`
+  resizes a group.
+- What is locked cannot be selected, so it is not tidied: it stays where
+  it is, and the others are put in line with each other, not with it.
+- Lines attached to boxes are not tidied; they follow their boxes, as
+  they do when a box is moved or resized. A line that ran straight from
+  one box to another is straight afterwards too, where the two sides
+  still face each other and have a row or a column in common: its ends
+  slide along their sides. A line that had a bend keeps its ends where
+  they were.
+- Each way of tidying is one change, however many shapes it moves: `u`
+  takes it back by itself and `U` makes it again, and the status line
+  names it, as in `Undid align top: U redoes it`. Tidying that finds
+  nothing to do is no change.
+- A shape that cannot go all the way, because it would leave the canvas
+  or a line attached to it would have no cell left to leave it through,
+  goes as far as it can, and the status line says how many did.
+
+#### Changed
+
+- A line that is in a group stays attached to a box outside the group
+  when the group is moved or resized. It used to come off that box. If
+  its other end is free, that end goes with the group and the line is
+  routed again; if both its ends are on boxes outside the group, it
+  stays as it is. A line that is in no group and is moved by itself
+  still comes off its boxes, which is how a line is taken off a box.
+- A group that is nothing but lines between boxes outside it has nothing
+  to move, and `m` says so instead of saying the canvas has no room.
+- The fullest reminder of the keys with something selected lists
+  `T tidy` and needs 196 columns; the ones before it are unchanged.
+
+### Groups and locks
+
+Shapes can be grouped, so that several are picked and changed as one, and
+locked, so that they are not picked at all.
+
+#### Added
+
+- `g` groups the selection. From then on `s` on any shape of the group
+  selects all of it, `a` adds or takes out all of it, an area takes all of
+  it or none, and the commands that take the shape under the cursor take
+  its group. Grouping changes nothing that shows.
+- A group is moved, deleted, cut, copied, pasted and duplicated as one,
+  and the style and arrow head keys go to every box and line in it. The
+  copies of a group are a group of their own. A line from a box in the
+  group to a box outside it stays attached at both ends and follows.
+- Groups go inside groups: a group selected with other shapes or groups
+  and grouped again is in the new group, and `s` picks the outermost one.
+- `G` ungroups one level: the outermost group goes, what was in it stays
+  selected, and the groups that were inside it are still groups, which
+  `G` again takes apart.
+- `r` resizes a group as one. The arrow keys move a corner of the area
+  the group takes up, outlined in dots, and every shape keeps its place
+  in that area in proportion: boxes change size and move, texts move,
+  lines are routed again from where they ran. `Tab` takes the next
+  corner, `Esc` puts everything back. It stops where a box would be
+  smaller than 2 by 2, a line would have no length, or a shape would
+  leave the canvas.
+- `k` locks the selection, or the shape under the cursor. A locked shape
+  cannot be selected, and so not moved, resized, restyled, copied, cut or
+  deleted, and `e` does not edit it; the status line says `Box "db" is
+  locked: K unlocks it`. `K` with the cursor on it unlocks it and selects
+  it. A group is locked and unlocked as a whole.
+- Groups and locks are saved and opened with the drawing. A group is one
+  line of the file, `group 7 of 1 2 4`, and a locked shape has `locked`
+  at the end of its line. A file that names a shape that is not there, has
+  a shape in two groups, a group of one or a group inside itself is
+  refused with the line and the reason.
+- Grouping, ungrouping, locking and unlocking are undone and redone like
+  every other change, and so is whatever is done to a group: it comes
+  back as the group it was, with the lines in it and out of it attached
+  as they were.
+
+#### Changed
+
+- A drawing with a group or a lock is saved as format 2 (`minidraw 2` on
+  its first line), which an older minidraw refuses as written by a newer
+  one. A drawing with neither is saved as format 1, byte for byte as
+  before.
+- The fullest reminder of the keys with something selected lists
+  `g group  G ungroup  k lock`, and the fullest one in NORMAL mode lists
+  `K unlock` and needs 151 columns; the ones before them are unchanged.
+- An area that takes nothing because what is inside is locked or part of
+  a group says so.
+
+### Undo and redo
+
+Every change to the drawing can be taken back and made again.
+
+#### Added
+
+- `u` or `Ctrl+Z` undoes the last change and `U`, `Ctrl+Y` or `Ctrl+R`
+  redoes it, back to the drawing the editor started with and forward to
+  the last change made. That covers everything that changes the drawing:
+  drawing a box, a line or a text, moving, resizing, deleting, cutting,
+  pasting, duplicating, editing a label or a text, border styles, arrow
+  heads, moving the end of a line on or off a box, and opening another
+  drawing.
+- What comes back is what was there. A deleted box comes back as the same
+  box with every line that was attached to it attached again, on the same
+  side and cell, so the lines follow it when it is moved. Shapes get the
+  numbers they had, and a shape drawn after an undo gets the number it
+  would have got anyway, so the file shows nothing of what was undone.
+- Undo puts the cursor, the view and the selection back where they were
+  when the change was made, and redo where they were when it was done, so
+  the change is in sight wherever the cursor has gone since. The status
+  line says what it was: `Undid move: U redoes it`.
+- A change is one step however many keys it took: a move from `m` to
+  `Enter`, a label from `e` to `Esc`. A box and the label typed into it
+  are two. A move or a label given up with `Esc` or `Ctrl+C` is none, and
+  neither is moving the cursor, selecting, copying, saving or exporting.
+- Undo does not write to the file. Back past a save the drawing has
+  changes to save again, the star shows and quitting asks; forward to what
+  was saved, the star is gone.
+- Opening a drawing with `o` can be undone: the drawing that was open
+  comes back under its own file name with whatever was not saved in it,
+  also if that was given up with `y` on the way. If its file has been
+  written over in the meantime, it counts as not saved and saving it
+  there asks first.
+- The last 1000 changes are kept, until the editor quits.
+
+#### Changed
+
+- The message after a delete says how to get it back: `Deleted box "db":
+  u undoes it`.
+- The fullest reminder of the keys in NORMAL mode lists `u undo  U redo`
+  and needs 141 columns; the one before it is unchanged at 125.
+
 ### Export to plain text
 
 A drawing, or the shapes that are selected, can be written out as a
@@ -409,7 +659,85 @@ As things stand after all of the above.
 - A title that gets cut because a box was put, moved or pasted inside its
   container shows the `…` but the status line does not say so until the
   container is selected or edited.
-- No undo yet, so a delete is final.
+- A group is always picked whole. To move, restyle or delete one shape of
+  it, ungroup it first; `e` still edits a label or a text inside a group.
+- Resizing a group goes by whole cells: a text stays as long as it is, two
+  boxes of one size can come out a cell different, and made small enough
+  the shapes share rows and columns and labels are cut. A selection of
+  boxes that are in no group is still resized the old way, each box by the
+  same amount.
+- Tidying goes by the outermost edge and the largest size; there is no
+  way to line shapes up with one that is picked, or to type a gap or a
+  size. Boxes that grow to one size can come to overlap their
+  neighbours, and are spread again with `T` `a`.
+- Tidying takes no notice of what is locked or not selected: a shape can
+  be put on top of one.
+- A line that is bent keeps its ends where they are when its boxes are
+  put in line, so it may keep a step that it no longer needs; `r` on the
+  line moves an end.
+- When a group is made the size of another shape, the lines between its
+  boxes are routed again from where they ran, not scaled with it as when
+  `r` resizes it, and a group with a text at its right or bottom edge may
+  end a cell short of the size.
+- The grid is for what is drawn, moved and resized while it is on.
+  Shapes that were there before stay where they are until they are moved,
+  a text is typed and a copy is pasted where the cursor is, and tidying
+  goes by the shapes, not by the grid.
+- A move on the grid goes by the left edge and the top of the selection,
+  which are those of its boxes and texts: a line on one of the boxes
+  does not count, even where it reaches further out. The right edge and
+  the bottom are on the grid only if the size fits, as it does for boxes
+  drawn on the grid. When several boxes are resized
+  together, it is the corner of the one the cursor is on that lands.
+- One switch turns landing on and off for the grid and the guides
+  together. For guides alone, set the spacing to 1x1.
+- A step on the grid that cannot reach the next line is refused even
+  where a shorter one would be possible: a box cannot be made smaller
+  than the distance to the next line, for one. Turn the grid off for
+  that.
+- Boxes that go to the grid by different amounts leave a straight line
+  between them with a step in it, since each end keeps its place on the
+  side of its box; `r` on the line slides an end, and `T` puts the boxes
+  in line.
+- The edge of the canvas is not a line to land on: with the grid on, the
+  last column and the last row are reached only if a grid line or a
+  guide is on them.
+- A guide cannot be moved, only taken away and put down again, one at a
+  time. The edges of other shapes are not lines to land on.
+- Turning the grid on or off, its spacing and the rulers are steps for
+  undo, so `u` after one of them takes that back, not the last change to
+  a shape.
+- An older minidraw does not open a format 3 file; it says that the file
+  was written by a newer one.
+- A group of lines held by a box outside it cannot be moved towards
+  that box by a step on the grid that would take a free end into the
+  box. Turn the grid off for that move.
+- A skin tone typed after an arrow, a box-drawing character or another
+  symbol from U+2190 to U+2BFF is measured as part of that character,
+  with no cells of its own, though only a few of those symbols can take
+  one; a terminal draws it as an emoji of two cells. Such a character
+  followed by the selector for emoji style is measured as two cells in
+  the same way.
+- Some of what the tests of random cases count still depends on the
+  seed. On the seeds of the list, the fewest changes undone in the test
+  with groups were 150, where it wants 100; the fewest steps that went
+  further than asked in the test of a step taken back were 4, where it
+  wants 2; and the fewest straight lines kept straight by sliding in
+  random tidying were 40, where it wants 25. A seed that is not in the
+  list may fall short of one of those.
+- Nothing on the canvas shows what is locked, and `K` unlocks one shape
+  or group at a time, with the cursor on it.
+- A lock is against picking a shape, not against everything that can
+  happen to it: a locked line still follows the boxes it is attached to,
+  makes way for a box put on it, and has an end that stops next to a new
+  box pulled onto that box.
+- Undo and redo work between changes, not inside one: while a text or a
+  label is typed, `u` is a letter and `Ctrl+C` is what puts back what was
+  there, and what `Ctrl+C` throws away cannot be brought back.
+- Undo keeps the last 1000 changes (fewer in a drawing of more than 4000
+  shapes), in memory: they are gone when minidraw quits.
+- Undo takes back changes to the drawing only. A save stays saved, an
+  export stays written, and the clipboard keeps what was last copied.
 - A connector changes sides only when its side stops facing the other end
   altogether. While the other box is still beyond that side, however far
   up or down, it stays, and the line may take two corners where another

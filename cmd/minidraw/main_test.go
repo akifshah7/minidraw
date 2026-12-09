@@ -264,6 +264,128 @@ func TestSavesToAndOpensTheFileNamed(t *testing.T) {
 	}
 }
 
+// Undo goes back past a save without touching the file, and then the
+// drawing has changes that are not in it. A drawing that was opened is
+// where undo stops.
+func TestUndoWithAFileOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	const name = "undone.mdr"
+	path := filepath.Join(dir, name)
+
+	stdout, stderr, code := runProgramIn(t, dir, "-size", "110x6", "-play", joined+"wu", name)
+	want := strings.Join([]string{
+		"",
+		"  ┌───────┐     ┌───────┐",
+		"  │   a   │     │   b   │",
+		"  └───────┘     └───────┘",
+		"",
+		" NORMAL  10,2  undone.mdr* │ Undid new line: U redoes it",
+		"",
+	}, "\n")
+	if stdout != want || stderr != "" || code != 0 {
+		t.Fatalf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)
+	}
+	if file, err := os.ReadFile(path); err != nil || string(file) != joinedFile {
+		t.Fatalf("after the undo the file holds (%v):\n%s\nwant what was saved:\n%s", err, file, joinedFile)
+	}
+
+	// Opened from the command line, the drawing is the start of the
+	// history: there is nothing to go back to before it.
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x6", "-play", "u", name)
+	if want := " NORMAL  2,1  undone.mdr │ Nothing to undo\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) || !strings.Contains(stdout, "├────►│") {
+		t.Errorf("undo in a drawing just opened: exit %d, stderr %q, stdout:\n%s\nwant the drawing and the status line %q", code, stderr, stdout, want)
+	}
+
+	// Two changes, undone and saved: the file is what it was, to the byte.
+	if _, stderr, code := runProgramIn(t, dir, "-play", "<Right*2><Down>sm<Down*3><Enter>3uuw", name); code != 0 || stderr != "" {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+	if file, _ := os.ReadFile(path); string(file) != joinedFile {
+		t.Errorf("after a move and a style that were undone, the file holds:\n%s\nwant:\n%s", file, joinedFile)
+	}
+
+	// Redo back to what was saved, and nothing is left to save.
+	stdout, _, _ = runProgramIn(t, dir, "-size", "110x6", "-play", "3wuU", name)
+	if want := " NORMAL  2,1  1 selected  undone.mdr │ Redid style change: u undoes it\n"; !strings.HasSuffix(stdout, want) {
+		t.Errorf("after undo and redo the screen is:\n%s\nwant the status line %q", stdout, want)
+	}
+	if file, _ := os.ReadFile(path); !strings.Contains(string(file), "style rounded") {
+		t.Errorf("the file holds:\n%s", file)
+	}
+}
+
+// Groups and locks are in the file on disk, and are there again when the
+// program is started on it.
+func TestGroupsAndLocksOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	const name = "grouped.mdr"
+	path := filepath.Join(dir, name)
+
+	// The three shapes are picked up by an area, grouped, locked and saved.
+	stdout, stderr, code := runProgramIn(t, dir, "-size", "110x6", "-play", joined+"<Left*16><Up*2>v<Right*26><Down*4><Enter>gkw", name)
+	if want := " NORMAL  26,4  grouped.mdr │ Saved grouped.mdr: 3 shapes\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Fatalf("exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	const locked = `minidraw 2
+canvas 400x200
+
+box 1 at 2,1 size 9x3 label "a" locked
+box 2 at 16,1 size 9x3 label "b" locked
+line 3 from 10,2 on box 1 to 16,2 on box 2 arrow locked
+group 4 of 1 2 3
+end
+`
+	if file, err := os.ReadFile(path); err != nil || string(file) != locked {
+		t.Fatalf("the file holds (%v):\n%s\nwant:\n%s", err, file, locked)
+	}
+
+	// Opened again, the group is locked: nothing picks it.
+	stdout, _, _ = runProgramIn(t, dir, "-size", "110x6", "-play", "sm", name)
+	if want := " NORMAL  2,1  grouped.mdr │ Box \"a\" is in a group that is locked: K unlocks it\n"; !strings.HasSuffix(stdout, want) {
+		t.Errorf("s and m on the locked group: the screen is:\n%s\nwant the status line %q", stdout, want)
+	}
+	// Unlocked, it is moved as one, by any of its shapes.
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x8", "-play", "K<Esc><Right*10><Down>sm<Down*2><Right*3><Enter>w", name)
+	want := strings.Join([]string{
+		"",
+		"",
+		"",
+		"     ┌───◆───┐     ┌───◆───┐",
+		"     ◆   a   ◆──◆─►◆   b   ◆",
+		"     └───◆───┘     └───◆───┘",
+		"",
+		" NORMAL  15,4  3 selected  grouped.mdr │ Saved grouped.mdr: 3 shapes",
+		"",
+	}, "\n")
+	if stdout != want || stderr != "" || code != 0 {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)
+	}
+	const moved = `minidraw 2
+canvas 400x200
+
+box 1 at 5,3 size 9x3 label "a"
+box 2 at 19,3 size 9x3 label "b"
+line 3 from 13,4 on box 1 to 19,4 on box 2 arrow
+group 4 of 1 2 3
+end
+`
+	if file, _ := os.ReadFile(path); string(file) != moved {
+		t.Errorf("after the move the file holds:\n%s\nwant:\n%s", file, moved)
+	}
+	// The export is the picture, which groups and locks are no part of.
+	stdout, stderr, code = runProgram(t, "-export", "ascii", path)
+	if want := "+-------+     +-------+\n|   a   +---->|   b   |\n+-------+     +-------+\n"; stdout != want || stderr != "" || code != 0 {
+		t.Errorf("-export: exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)
+	}
+	// Ungrouped, the file is one that an older minidraw reads.
+	if _, stderr, code := runProgramIn(t, dir, "-play", "sGw", name); code != 0 || stderr != "" {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+	if file, _ := os.ReadFile(path); !strings.HasPrefix(string(file), "minidraw 1\n") || strings.Contains(string(file), "group") {
+		t.Errorf("ungrouped, the file holds:\n%s", file)
+	}
+}
+
 // A file that is not a whole drawing is refused with the reason and the
 // line. The program does not start on it as if it were empty, and does not
 // touch it.
@@ -526,5 +648,141 @@ func TestExportBadArguments(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Errorf("the folder holds %d files, want only the drawing", len(entries))
+	}
+}
+
+// A ragged row in a file on disk is tidied and saved, and tidied, undone
+// and saved, which leaves the file as it was.
+func TestTidyOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	const name = "row.mdr"
+	path := filepath.Join(dir, name)
+	const ragged = `minidraw 1
+canvas 400x200
+
+box 1 at 2,2 size 9x4 label "web"
+box 2 at 15,3 size 11x5 label "api"
+box 3 at 33,1 size 9x5 label "queue"
+box 4 at 50,3 size 8x4 label "db"
+line 5 from 10,4 on box 1 to 15,4 on box 2 arrow
+line 6 from 25,4 on box 2 to 33,4 on box 3 arrow
+line 7 from 41,4 on box 3 to 50,4 on box 4 arrow
+end
+`
+	if err := os.WriteFile(path, []byte(ragged), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// An area round all of it, then the tops in line, one size, and evenly
+	// spread.
+	const tidy = "v<Right*60><Down*9><Enter>TtTsTa"
+	stdout, stderr, code := runProgramIn(t, dir, "-size", "80x14", "-play", tidy+"<Esc>w", name)
+	want := strings.Join([]string{
+		"",
+		"  ┌─────────┐     ┌─────────┐     ┌─────────┐     ┌─────────┐",
+		"  │         ├────►│         │     │         ├────►│         │",
+		"  │   web   │     │   api   ├────►│  queue  │     │   db    │",
+		"  │         │     │         │     │         │     │         │",
+		"  └─────────┘     └─────────┘     └─────────┘     └─────────┘",
+		"", "", "", "", "", "", "",
+		" NORMAL  62,10  row.mdr │ Saved row.mdr: 7 shapes",
+		"",
+	}, "\n")
+	if stdout != want || stderr != "" || code != 0 {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)
+	}
+	const neat = `minidraw 1
+canvas 400x200
+
+box 1 at 2,1 size 11x5 label "web"
+box 2 at 18,1 size 11x5 label "api"
+box 3 at 34,1 size 11x5 label "queue"
+box 4 at 50,1 size 11x5 label "db"
+line 5 from 12,2 on box 1 to 18,2 on box 2 arrow
+line 6 from 28,3 on box 2 to 34,3 on box 3 arrow
+line 7 from 44,2 on box 3 to 50,2 on box 4 arrow
+end
+`
+	if file, err := os.ReadFile(path); err != nil || string(file) != neat {
+		t.Fatalf("the file holds (%v):\n%s\nwant:\n%s", err, file, neat)
+	}
+
+	// The same from the start, with each of the three undone before the
+	// drawing is saved under another name: that file is the ragged row
+	// again, to the byte.
+	if err := os.WriteFile(path, []byte(ragged), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "80x10", "-play", tidy+"uuuW.was<Enter>", name)
+	if !strings.HasSuffix(stdout, "│ Saved row.mdr.was: 7 shapes\n") || stderr != "" || code != 0 {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s", code, stderr, stdout)
+	}
+	if file, err := os.ReadFile(path + ".was"); err != nil || string(file) != ragged {
+		t.Errorf("tidied and undone, the file holds (%v):\n%s\nwant:\n%s", err, file, ragged)
+	}
+}
+
+// The grid, the guides and the rulers through the program itself and a
+// file on disk: a box drawn with the grid on lands on the grid and on a
+// guide, the file keeps the grid and the guide, the drawing comes back
+// with them, and a move goes to the next line with the grid on and to the
+// next cell with it off.
+func TestGridAndGuidesOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	const name = "plan.mdr"
+	path := filepath.Join(dir, name)
+	// A grid of 8x4, on, the rulers, a guide on column 20, and a box begun
+	// at 5,3: it starts on 8,4, and two steps right and one down take its
+	// other corner to column 16, then to the guide, and to row 8.
+	const draw = "#s<C-u>8x4<Enter>#g#u<Right*20>#c<Left*15><Down*3>b<Right*2><Down><Enter>api<Esc>"
+	stdout, stderr, code := runProgramIn(t, dir, "-size", "50x14", "-play", draw+"w", name)
+	picture := []string{
+		"    0    ╷    10   ╷    ▼    ╷    30   ╷    40   ╷",
+		"  0 ·       ·       ·   ┊   ·       ·       ·",
+		"  1                     ┊",
+		"  2                     ┊",
+		"  3                     ┊",
+		"  4 ·       ┌───────────┐   ·       ·       ·",
+		"  5         │           │",
+		"  6         │    api    │",
+		"  7         │           │",
+		"  8 ·       └───────────┘   ·       ·       ·",
+		"  9                     ┊",
+		" 10                     ┊",
+		" 11                     ┊",
+	}
+	want := strings.Join(append(picture, " NORMAL  20,8  plan.mdr │ Saved plan.mdr: 1 shape", ""), "\n")
+	if stdout != want || stderr != "" || code != 0 {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)
+	}
+	const saved = `minidraw 3
+canvas 400x200
+grid 8x4 on
+ruler on
+guide column 20
+
+box 1 at 8,4 size 13x5 label "api"
+end
+`
+	if file, err := os.ReadFile(path); err != nil || string(file) != saved {
+		t.Fatalf("the file holds (%v):\n%s\nwant:\n%s", err, file, saved)
+	}
+
+	// Opened again, it is all there.
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "50x14", "-play", "", name)
+	want = strings.Join(append(picture, " NORMAL  8,4  plan.mdr │ Opened plan.mdr: 1 shape", ""), "\n")
+	if stdout != want || stderr != "" || code != 0 {
+		t.Errorf("opened again: exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)
+	}
+
+	// A step right with the grid on is 8 columns, to the next line; the
+	// same key with the grid off is one. Then the guide is taken away,
+	// which is undone before the drawing is saved.
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "50x14", "-play", "sm<Right><Enter>#gm<Right><Enter><Right*3>#cuw", name)
+	if !strings.HasSuffix(stdout, "│ Saved plan.mdr: 1 shape\n") || stderr != "" || code != 0 {
+		t.Errorf("moved: exit %d, stderr %q, stdout:\n%s", code, stderr, stdout)
+	}
+	moved := strings.NewReplacer("grid 8x4 on", "grid 8x4 off", "at 8,4", "at 17,4").Replace(saved)
+	if file, err := os.ReadFile(path); err != nil || string(file) != moved {
+		t.Errorf("moved, the file holds (%v):\n%s\nwant:\n%s", err, file, moved)
 	}
 }

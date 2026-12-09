@@ -15,16 +15,23 @@ var (
 )
 
 // Document is a drawing: a canvas of fixed size and the shapes on it, kept
-// in the order they are drawn, bottom first.
+// in the order they are drawn, bottom first, with the grid and the guides
+// that shapes can be made to land on.
 type Document struct {
 	w, h   int
 	shapes []Shape
 	lastID ID
+	grid   Grid
+	// guides are the columns that have a guide and the rows that have one,
+	// by Axis, lowest first. A slice is never changed once it is here, so
+	// snapshots can share it.
+	guides [2][]int
 }
 
-// New returns an empty document with a canvas of w by h cells.
+// New returns an empty document with a canvas of w by h cells. Its grid is
+// off and it has no guides.
 func New(w, h int) *Document {
-	return &Document{w: max(w, 1), h: max(h, 1)}
+	return &Document{w: max(w, 1), h: max(h, 1), grid: Grid{X: DefaultGridX, Y: DefaultGridY}}
 }
 
 // Bounds is the canvas area.
@@ -135,13 +142,17 @@ func (d *Document) CheckText(at Point, content string) error {
 
 // Remove deletes the shape with the given ID and reports whether it existed.
 // Lines attached to a box that goes stay where they are, with those ends
-// free.
+// free. A group that the shape was in and that is left with a single
+// member goes too.
 func (d *Document) Remove(id ID) bool {
 	for i, s := range d.shapes {
 		if s.ID() == id {
 			d.shapes = append(d.shapes[:i], d.shapes[i+1:]...)
 			if _, ok := s.(*Box); ok {
 				d.detach(id)
+			}
+			if s.Group() != 0 {
+				tidyGroups(d.shapes)
 			}
 			return true
 		}

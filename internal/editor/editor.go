@@ -53,10 +53,19 @@ const (
 	ExportAs
 	// ExportTo is typing the name of the file to export to.
 	ExportTo
+	// Tidy is waiting for the key that says how to tidy the selection: to
+	// align it, spread it evenly or make it one size.
+	Tidy
+	// Grid is waiting for the key that says what to do about the grid: to
+	// turn it on or off, set its spacing, put a guide on the column or the
+	// row of the cursor or take it away, or show or hide the rulers.
+	Grid
+	// Spacing is typing the spacing of the grid.
+	Spacing
 )
 
 func (m Mode) String() string {
-	return [...]string{"NORMAL", "BOX", "LINE", "TEXT", "LABEL", "QUIT", "AREA", "MOVE", "RESIZE", "SAVE", "OPEN", "OPEN", "SAVE", "EXPORT", "EXPORT"}[m]
+	return [...]string{"NORMAL", "BOX", "LINE", "TEXT", "LABEL", "QUIT", "AREA", "MOVE", "RESIZE", "SAVE", "OPEN", "OPEN", "SAVE", "EXPORT", "EXPORT", "TIDY", "GRID", "GRID"}[m]
 }
 
 // hints are the reminders shown in the status line for each mode, from the
@@ -65,6 +74,9 @@ func (m Mode) String() string {
 // of the mode stays to the end.
 var hints = [...][]string{
 	Normal: {
+		"b box  l line  t text  e edit  s select  v area  p paste  u undo  U redo  K unlock  # grid  w save  o open  E export  q quit  Shift+arrows jump",
+		"b box  l line  t text  e edit  s select  v area  p paste  u undo  U redo  K unlock  w save  o open  E export  q quit  Shift+arrows jump",
+		"b box  l line  t text  e edit  s select  v area  p paste  u undo  U redo  w save  o open  E export  q quit  Shift+arrows jump",
 		"b box  l line  t text  e edit  s select  v area  p paste  w save  o open  E export  q quit  Shift+arrows jump",
 		"b box  l line  t text  e edit  s select  v area  w save  o open  E export  q quit",
 		"b box  l line  t text  e edit  s select  v area  w save  o open  q quit",
@@ -119,6 +131,23 @@ var hints = [...][]string{
 		"Enter done  Esc put back",
 		"Enter  Esc",
 	},
+	Tidy: {
+		"align: l left  r right  t top  b bottom  c centres  m middles   spread: a across  d down   same: w width  h height  s size   Esc cancel",
+		"l left  r right  t top  b bottom  c centre  m middle  a across  d down  w width  h height  s size  Esc cancel",
+		"l r t b c m align  a d spread  w h s size  Esc cancel",
+		"l r t b c m align  a d spread  w h s size",
+		"l r t b c m  a d  w h s  Esc cancel",
+		"l r t b c m a d w h s",
+		"Esc cancel",
+	},
+	Grid: {
+		"g grid on/off  s spacing  c guide on this column  r guide on this row  u ruler on/off  Esc cancel",
+		"g grid on/off  s spacing  c column guide  r row guide  u ruler  Esc cancel",
+		"g grid  s spacing  c r guide  u ruler  Esc cancel",
+		"g grid  s spacing  c r guide  u ruler",
+		"g s c r u  Esc cancel",
+		"Esc cancel",
+	},
 }
 
 var typingHints = []string{
@@ -130,6 +159,8 @@ var typingHints = []string{
 
 // selectionHints replace the Normal reminders while something is selected.
 var selectionHints = []string{
+	"m move  r resize  d delete  c copy  x cut  + duplicate  g group  G ungroup  k lock  T tidy  1-5 style  > < arrow heads  a add/remove  v add area  E export  Esc deselect",
+	"m move  r resize  d delete  c copy  x cut  + duplicate  g group  G ungroup  k lock  1-5 style  > < arrow heads  a add/remove  v add area  E export  Esc deselect",
 	"m move  r resize  d delete  c copy  x cut  + duplicate  1-5 style  > < arrow heads  a add/remove  v add area  E export  Esc deselect",
 	"m move  r resize  d delete  c copy  x cut  + duplicate  1-5 style  > < arrow heads  a add/remove  v add area  Esc deselect",
 	"m move  r resize  d delete  c copy  x cut  + duplicate  1-5 style  a add/remove  v add area  Esc deselect",
@@ -146,7 +177,7 @@ var selectionHints = []string{
 // selected: those have arrow heads to set where boxes have a style.
 var lineSelectionHints = func() []string {
 	var out []string
-	for _, h := range selectionHints[1:] {
+	for _, h := range selectionHints[3:] {
 		h = strings.Replace(h, "1-5 style", "> < arrows", 1)
 		out = append(out, strings.Replace(h, "+ 1-5 a", "+ > < a", 1))
 	}
@@ -218,16 +249,14 @@ type Editor struct {
 	// are in no document.
 	clip []diagram.Shape
 
+	// hist is what undo and redo go back and forth in.
+	hist history
+
 	files Files
-	// file is the name of the file the drawing is kept in, as it was given,
-	// or "" while it has none.
-	file string
-	// onDisk says that the file was read or written here, so that it holds
-	// this drawing and saving over it needs no question.
-	onDisk bool
-	// saved is the drawing as it was last saved or opened, in the form it
-	// has in a file. The drawing has changes to lose while it differs.
-	saved  []byte
+	// filing is what is known about the file of the drawing being edited.
+	// Opening a drawing starts another, and undoing that goes back to the
+	// one before.
+	*filing
 	prompt prompt
 	// target is the file that ConfirmOverwrite is asking about.
 	target string
@@ -235,11 +264,6 @@ type Editor struct {
 	after after
 	// exp is the export that a name is being asked for, if one is.
 	exp export
-	// lastExport is the file this drawing was last exported to, which is
-	// the name offered next time, and exported are all the files it was
-	// exported to, which are replaced without a question.
-	lastExport string
-	exported   map[string]bool
 
 	msg  string // shown in the status line until the next key
 	quit bool
@@ -249,7 +273,7 @@ type Editor struct {
 func New(doc *diagram.Document, w, h int) *Editor {
 	e := &Editor{doc: doc, sel: map[diagram.ID]bool{}, pickedAt: nowhere, files: disk}
 	// The drawing is in no file yet, so all that is in it is unsaved.
-	e.saved = diagram.New(doc.Bounds().W, doc.Bounds().H).Encode()
+	e.filing = &filing{saved: diagram.New(doc.Bounds().W, doc.Bounds().H).Encode()}
 	e.Resize(w, h)
 	return e
 }
@@ -284,6 +308,12 @@ func (e *Editor) HandleKey(k input.Key) {
 		return
 	}
 	e.msg = ""
+	if e.mode == Normal {
+		// A change that this key makes or begins is made to the drawing
+		// the history has for now, from where the editor is now.
+		e.record("", false)
+		e.hist.before, e.hist.doing = e.place(), ""
+	}
 	switch e.mode {
 	case Normal:
 		e.normalKey(k)
@@ -297,12 +327,21 @@ func (e *Editor) HandleKey(k input.Key) {
 		e.moveKey(k)
 	case Resize:
 		e.resizeKey(k)
+	case Tidy:
+		e.tidyKey(k)
+	case Grid:
+		e.gridKey(k)
 	case ConfirmQuit, ConfirmOpen, ConfirmOverwrite:
 		e.questionKey(k)
 	case ExportAs:
 		e.exportKey(k)
-	case SaveAs, OpenFile, ExportTo:
+	case SaveAs, OpenFile, ExportTo, Spacing:
 		e.promptKey(k)
+	}
+	if e.mode == Normal {
+		// Whatever the keys since the last time have changed is one step
+		// for undo.
+		e.record(e.hist.doing, false)
 	}
 	if view := e.follow(e.view); view != e.view {
 		// The user scrolled, so this is where they now want to be.
@@ -323,9 +362,15 @@ func (e *Editor) normalKey(k input.Key) {
 	case e.move(k):
 	case k.Is('b', 0):
 		e.deselect()
+		e.startOnGrid()
 		e.anchor, e.mode = e.cursor, PlaceBox
 	case k.Is('l', 0):
 		e.deselect()
+		// A line that starts on a box or right beside one is there to be
+		// attached to it, which matters more than the grid.
+		if !e.byBox(e.cursor) {
+			e.startOnGrid()
+		}
 		e.anchor, e.downFirst, e.arrows, e.mode = e.cursor, false, [2]bool{}, PlaceLine
 	case k.Is('t', 0):
 		e.deselect()
@@ -358,6 +403,22 @@ func (e *Editor) normalKey(k input.Key) {
 		e.toggleArrows(0)
 	case k.Is('>', 0):
 		e.toggleArrows(1)
+	case k.Is('g', 0):
+		e.group()
+	case k.Is('G', 0):
+		e.ungroup()
+	case k.Is('k', 0):
+		e.lock()
+	case k.Is('K', 0):
+		e.unlock()
+	case k.Is('T', 0):
+		e.startTidy()
+	case k.Is('#', 0):
+		e.mode = Grid
+	case k.Is('u', 0), k.Is('z', input.Ctrl):
+		e.undo()
+	case k.Is('U', 0), k.Is('y', input.Ctrl), k.Is('r', input.Ctrl):
+		e.redo()
 	case k.Code == input.Esc:
 		e.deselect()
 	case k.Is('w', 0), k.Is('s', input.Ctrl):
@@ -413,7 +474,7 @@ func (e *Editor) onCanvas(p diagram.Point) diagram.Point {
 
 func (e *Editor) placeKey(k input.Key) {
 	switch {
-	case e.move(k):
+	case e.step(k):
 	case k.Code == input.Esc, isInterrupt(k):
 		e.mode = Normal
 	case k.Code == input.Tab && e.mode == PlaceLine:
@@ -446,6 +507,9 @@ func (e *Editor) placeBox() {
 	// was put on goes round it.
 	e.join()
 	e.doc.GoRound([]*diagram.Box{b})
+	// The box is one step for undo and the label typed into it the next,
+	// so that taking back a label does not take the box with it.
+	e.record("new box", false)
 	e.startTyping(typing{box: b}, TypeLabel)
 }
 
@@ -461,6 +525,7 @@ func (e *Editor) placeLine() {
 	}
 	l.Ends[0].Arrow, l.Ends[1].Arrow = e.arrows[0], e.arrows[1]
 	e.join()
+	e.did("new line")
 	e.msg = e.attachedNote(l)
 	e.mode = Normal
 }
@@ -513,12 +578,14 @@ func (e *Editor) caret() diagram.Point {
 }
 
 // viewSize is the part of the screen that shows the canvas: all of it but
-// the status line.
+// the status line and the rulers.
 func (e *Editor) viewSize() (w, h int) {
+	left, top := e.rulers()
+	w, h = e.w-left, e.h-top
 	if e.hasStatus() {
-		return e.w, e.h - 1
+		h--
 	}
-	return e.w, e.h
+	return w, h
 }
 
 // hasStatus reports whether the last row of the screen is the status line.
@@ -559,9 +626,11 @@ func (e *Editor) Frame() *term.Screen {
 	s := term.NewScreen(e.w, e.h)
 	vw, vh := e.viewSize()
 	if vw > 0 && vh > 0 {
-		e.drawCanvas(s, vw, vh)
+		left, top := e.rulers()
+		e.drawCanvas(s, left, top, vw, vh)
+		e.drawRulers(s, left, top, vw, vh)
 		c := e.caret()
-		s.CursorX, s.CursorY, s.CursorShown = c.X-e.view.X, c.Y-e.view.Y, true
+		s.CursorX, s.CursorY, s.CursorShown = left+c.X-e.view.X, top+c.Y-e.view.Y, true
 	}
 	if e.hasStatus() {
 		var line string
@@ -580,7 +649,9 @@ func (e *Editor) Frame() *term.Screen {
 	return s
 }
 
-func (e *Editor) drawCanvas(s *term.Screen, vw, vh int) {
+// drawCanvas draws the vw by vh cells of the canvas that are in view, with
+// the first of them on column left and row top of the screen.
+func (e *Editor) drawCanvas(s *term.Screen, left, top, vw, vh int) {
 	shapes, active := e.shapesToDraw()
 	selected := e.shownSelected()
 	r := diagram.NewRaster(diagram.Rect{X: e.view.X, Y: e.view.Y, W: vw, H: vh})
@@ -605,15 +676,19 @@ func (e *Editor) drawCanvas(s *term.Screen, vw, vh int) {
 		r.Mark(e.anchor, '+', tagActive)
 	}
 	if e.mode == MarkArea {
-		e.drawAreaFrame(r)
+		e.drawAreaFrame(r, diagram.RectFromCorners(e.anchor, e.cursor))
+	}
+	if e.mode == Resize && e.grab.frame {
+		e.drawAreaFrame(r, e.grab.drag.Frame())
 	}
 
 	bounds := e.doc.Bounds()
+	behind := e.backdrop(shapes, vw, vh)
 	for y := 0; y < vh; y++ {
 		for x := 0; x < vw; x++ {
 			p := diagram.Point{X: e.view.X + x, Y: e.view.Y + y}
 			if !bounds.Contains(p) {
-				s.Set(x, y, outsideCanvas, term.Dim)
+				s.Set(left+x, top+y, outsideCanvas, term.Dim)
 				continue
 			}
 			c := r.At(p)
@@ -625,14 +700,17 @@ func (e *Editor) drawCanvas(s *term.Screen, vw, vh int) {
 			case c.Half == diagram.RightHalf:
 				// Shown by the cell before, unless that is off the screen.
 				if x == 0 {
-					s.Set(x, y, ' ', style)
+					s.Set(left+x, top+y, ' ', style)
 				}
 			case c.Half == diagram.LeftHalf || c.Rest != "":
 				// Put leaves a blank for a character whose right half
 				// is off the screen.
-				s.Put(x, y, c.Text(), style)
+				s.Put(left+x, top+y, c.Text(), style)
+			case behind != nil && behind[y*vw+x] != 0 && c.Ch == 0 && c.Rune() == ' ':
+				// Nothing is drawn here, so the grid or a guide shows.
+				s.Set(left+x, top+y, behind[y*vw+x], term.Dim)
 			default:
-				s.Set(x, y, c.Rune(), style)
+				s.Set(left+x, top+y, c.Rune(), style)
 			}
 		}
 	}
@@ -697,13 +775,23 @@ func (e *Editor) statusDetail() string {
 	case Move:
 		return fmt.Sprintf("  %+d,%+d", e.grab.dx, e.grab.dy)
 	case Resize:
+		if e.grab.frame {
+			f := e.grab.drag.Frame()
+			return fmt.Sprintf("  %dx%d", f.W, f.H)
+		}
 		if b := e.grab.lead; b != nil {
 			return fmt.Sprintf("  %dx%d", b.Rect.W, b.Rect.H)
 		}
-	case Normal:
+	case Normal, Tidy:
 		if n := len(e.sel); n > 0 {
 			return fmt.Sprintf("  %d selected", n)
 		}
+	case Grid:
+		g := e.doc.Grid()
+		if g.On {
+			return fmt.Sprintf("  grid %dx%d on", g.X, g.Y)
+		}
+		return fmt.Sprintf("  grid %dx%d off", g.X, g.Y)
 	}
 	return ""
 }

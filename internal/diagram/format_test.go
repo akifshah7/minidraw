@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -70,6 +71,14 @@ func TestEncode(t *testing.T) {
 func same(got, want *Document) error {
 	if got.Bounds() != want.Bounds() {
 		return fmt.Errorf("canvas %+v, want %+v", got.Bounds(), want.Bounds())
+	}
+	if got.grid != want.grid {
+		return fmt.Errorf("grid %+v, want %+v", got.grid, want.grid)
+	}
+	for _, a := range []Axis{Across, Down} {
+		if !slices.Equal(got.guides[a], want.guides[a]) {
+			return fmt.Errorf("guides %v, want %v", got.guides, want.guides)
+		}
 	}
 	if len(got.shapes) != len(want.shapes) {
 		return fmt.Errorf("%d shapes, want %d", len(got.shapes), len(want.shapes))
@@ -225,7 +234,7 @@ func TestDecodeSaysWhatIsWrong(t *testing.T) {
 		{"some other text", "# Notes\n\nbox 1\nend\n", 1, "not a minidraw drawing"},
 		{"a binary file", "\x7fELF\x02\x01\x01\x00\n\xff\xfe\n", 1, "not a minidraw drawing"},
 		{"no format number", "minidraw one\ncanvas 30x10\nend\n", 1, `"one" is not a format number`},
-		{"a newer format", "minidraw 2\ncanvas 30x10\nshiny new thing\nend\n", 1, "format 2, written by a newer minidraw"},
+		{"a newer format", "minidraw 4\ncanvas 30x10\nshiny new thing\nend\n", 1, "format 4, written by a newer minidraw; this one reads up to format 3"},
 
 		{"only the first line", "minidraw 1\n", 1, "not written out in full"},
 		{"cut after the canvas", head, 2, "not written out in full"},
@@ -243,7 +252,7 @@ func TestDecodeSaysWhatIsWrong(t *testing.T) {
 		{"an absurd number", "minidraw 1\ncanvas 99999999999999999999x10\nend\n", 2, "expected the canvas size"},
 		{"more on the canvas line", "minidraw 1\ncanvas 30x10 big\nend\n", 2, `expected the end of the line, found "big"`},
 
-		{"an unknown kind", head + "circle 1 at 4,2\nend\n", 3, `expected "box", "line" or "text", found "circle"`},
+		{"an unknown kind", head + "circle 1 at 4,2\nend\n", 3, `expected "box", "line", "text", "group", "grid", "ruler" or "guide", found "circle"`},
 		{"a comment", head + "# my drawing\nend\n", 3, `found "#"`},
 		{"no number", head + "box at 4,2 size 10x5\nend\n", 3, `expected the number of the box, found "at"`},
 		{"the number 0", head + "box 0 at 4,2 size 10x5\nend\n", 3, "cannot have the number 0"},
@@ -313,14 +322,16 @@ func TestDecodeSaysWhatIsWrong(t *testing.T) {
 // A file that stops anywhere short of its end, as one does that was being
 // written when the machine went down, is never opened as a smaller drawing.
 func TestDecodeRefusesEveryCutFile(t *testing.T) {
-	whole := []byte(sampleFile)
-	for n := 0; n < len(whole)-1; n++ {
-		d, err := Decode(whole[:n])
-		if err == nil {
-			t.Fatalf("the first %d bytes were read as a drawing with %d shapes:\n%s", n, len(d.shapes), whole[:n])
-		}
-		if n >= len("minidraw 1") && !strings.Contains(err.Error(), "not written out in full") {
-			t.Errorf("the first %d bytes: %v; want it to say that the file is not whole", n, err)
+	for _, file := range []string{sampleFile, groupedFile} {
+		whole := []byte(file)
+		for n := 0; n < len(whole)-1; n++ {
+			d, err := Decode(whole[:n])
+			if err == nil {
+				t.Fatalf("the first %d bytes were read as a drawing with %d shapes:\n%s", n, len(d.shapes), whole[:n])
+			}
+			if n >= len("minidraw 1") && !strings.Contains(err.Error(), "not written out in full") {
+				t.Errorf("the first %d bytes: %v; want it to say that the file is not whole", n, err)
+			}
 		}
 	}
 }
@@ -332,13 +343,10 @@ func TestDecodeRefusesEveryCutFile(t *testing.T) {
 // in front of.
 func TestDecodeSurvivesDamage(t *testing.T) {
 	rng := rand.New(rand.NewSource(5))
-	junk := []byte("\x00\xff\"\\\n ,x0123456789-abox line text end on via to arrow\t\r\xcc\x81\xe2\x80\x8d")
+	junk := []byte("\x00\xff\"\\\n ,x0123456789-abox line text end on via to arrow group of locked grid ruler guide column row off\t\r\xcc\x81\xe2\x80\x8d")
 	read := 0
-	for round := 0; round < 20000; round++ {
-		file := []byte(sampleFile)
-		if round%2 == 1 {
-			file = []byte(nastyFile)
-		}
+	for round := 0; round < 30000; round++ {
+		file := []byte([]string{sampleFile, nastyFile, groupedFile, gridFile}[round%4])
 		for n := 1 + rng.Intn(3); n > 0; n-- {
 			i := rng.Intn(len(file))
 			switch rng.Intn(5) {
@@ -376,14 +384,26 @@ func TestDecodeSurvivesDamage(t *testing.T) {
 		if err := checkAttached(d); err != nil {
 			t.Fatalf("round %d: %v\n%s", round, err, file)
 		}
+		if err := checkGroups(d); err != nil {
+			t.Fatalf("round %d: %v\n%s", round, err, file)
+		}
+		if g := d.Grid(); g.X < 1 || g.X > MaxSpacing || g.Y < 1 || g.Y > MaxSpacing {
+			t.Fatalf("round %d: a grid of %+v was read\n%s", round, g, file)
+		}
+		for _, a := range []Axis{Across, Down} {
+			at := d.Guides(a)
+			if !slices.IsSorted(at) || len(slices.Compact(slices.Clone(at))) != len(at) || (len(at) > 0 && (at[0] < 0 || at[len(at)-1] >= d.size(a))) {
+				t.Fatalf("round %d: guides %v were read, which are not in order, each once and on the canvas\n%s", round, at, file)
+			}
+		}
 		if err := checkSaved(d); err != nil {
 			t.Fatalf("round %d: %v\nfrom:\n%s", round, err, file)
 		}
 		NewRaster(d.Bounds()).DrawAll(d)
 		layOut(d)
 	}
-	if read < 100 || read > 19000 {
-		t.Errorf("%d of 20000 damaged files were read, so one of the two outcomes was hardly tried", read)
+	if read < 150 || read > 28500 {
+		t.Errorf("%d of 30000 damaged files were read, so one of the two outcomes was hardly tried", read)
 	}
 }
 
@@ -411,6 +431,7 @@ func layOut(d *Document) {
 func FuzzDecode(f *testing.F) {
 	f.Add([]byte(sampleFile))
 	f.Add([]byte(nastyFile))
+	f.Add([]byte(groupedFile))
 	f.Add([]byte("minidraw 1\ncanvas 30x10\nbox 1 at 4,2 size 10x5\nline 2 from 4,4 on box 1 to 13,4 on box 1\nend\n"))
 	f.Add([]byte("minidraw 1\ncanvas 1x1\nend"))
 	f.Fuzz(func(t *testing.T, file []byte) {
@@ -428,6 +449,9 @@ func FuzzDecode(f *testing.F) {
 			}
 		}
 		if err := checkAttached(d); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkGroups(d); err != nil {
 			t.Fatal(err)
 		}
 		if err := checkSaved(d); err != nil {

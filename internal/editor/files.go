@@ -48,6 +48,26 @@ const (
 	thenOpen
 )
 
+// filing is what the editor knows about the file of one drawing. The
+// drawing being edited has one, and so has every drawing that undo can go
+// back to from before another was opened.
+type filing struct {
+	// file is the name of the file the drawing is kept in, as it was given,
+	// or "" while it has none.
+	file string
+	// onDisk says that the file was read or written here, so that it holds
+	// this drawing and saving over it needs no question.
+	onDisk bool
+	// saved is the drawing as it was last saved or opened, in the form it
+	// has in a file. The drawing has changes to lose while it differs.
+	saved []byte
+	// lastExport is the file this drawing was last exported to, which is
+	// the name offered next time, and exported are all the files it was
+	// exported to, which are replaced without a question.
+	lastExport string
+	exported   map[string]bool
+}
+
 // prompt is the file name being typed in the status line.
 type prompt struct {
 	buf []rune
@@ -79,10 +99,9 @@ func (e *Editor) Open(name string) error {
 	if err != nil {
 		return err
 	}
-	e.doc, e.saved = doc, doc.Encode()
-	e.file, e.onDisk = name, true
-	e.mode, e.typing, e.grab, e.prompt, e.after = Normal, typing{}, grab{}, prompt{}, nothing
-	e.exp, e.lastExport, e.exported = export{}, "", nil
+	e.doc = doc
+	e.filing = &filing{file: name, onDisk: true, saved: doc.Encode()}
+	e.mode, e.typing, e.grab, e.prompt, e.after, e.exp = Normal, typing{}, grab{}, prompt{}, nothing, export{}
 	e.deselect()
 
 	// The cursor starts on the top left corner of the drawing. The view
@@ -104,6 +123,14 @@ func (e *Editor) Open(name string) error {
 	}
 	e.view = e.follow(e.home)
 	e.msg = fmt.Sprintf("Opened %s: %s", shownName(name), shapeCount(doc))
+	if len(e.hist.steps) > 0 {
+		// Opened from inside the editor, which undo takes back like any
+		// other change: the drawing that was open is the step before. It
+		// is a step even if the two drawings are the same, since they are
+		// not in the same file. A drawing that the editor is started on
+		// is where the history begins instead.
+		e.record("opening "+shownName(name), true)
+	}
 	return nil
 }
 
@@ -173,6 +200,7 @@ func (e *Editor) write(name string) {
 		return
 	}
 	e.file, e.onDisk, e.saved = name, true, e.doc.Encode()
+	e.wrote(name)
 	e.msg = fmt.Sprintf("Saved %s: %s", shownName(name), shapeCount(e.doc))
 	switch then {
 	case thenQuit:
@@ -240,6 +268,9 @@ func (e *Editor) promptKey(k input.Key) {
 			e.saveUnder(name)
 		case e.mode == ExportTo:
 			e.exportTo(name)
+		case e.mode == Spacing:
+			e.leaveFiles()
+			e.setSpacing(name)
 		default:
 			e.leaveFiles()
 			if err := e.Open(name); err != nil {
@@ -289,8 +320,11 @@ func (p *prompt) insert(s string) {
 	}
 }
 
-// asking reports whether a file name is being typed.
-func (e *Editor) asking() bool { return e.mode == SaveAs || e.mode == OpenFile || e.mode == ExportTo }
+// asking reports whether something is being typed in the status line: a
+// file name, or the spacing of the grid.
+func (e *Editor) asking() bool {
+	return e.mode == SaveAs || e.mode == OpenFile || e.mode == ExportTo || e.mode == Spacing
+}
 
 // promptLine is the status line while a file name is being typed, and the
 // column of the caret in it. What comes before the name gives way to it as
@@ -305,6 +339,8 @@ func (e *Editor) promptLine() (line []rune, caret int) {
 		verb, label = "export", "Export selection to: "
 	case e.mode == ExportTo:
 		verb, label = "export", "Export to: "
+	case e.mode == Spacing:
+		verb, label = "set", "Grid spacing, columns x rows: "
 	}
 	mode := " " + e.mode.String()
 	p := &e.prompt
@@ -435,6 +471,7 @@ func (e *Editor) writeExport(name string) {
 		e.exported = map[string]bool{}
 	}
 	e.lastExport, e.exported[name] = name, true
+	e.wrote(name)
 	e.msg = fmt.Sprintf("Exported to %s: %s", shownName(name), what)
 }
 

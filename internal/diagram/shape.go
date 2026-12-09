@@ -1,13 +1,15 @@
 package diagram
 
 import (
+	"slices"
 	"strings"
 
 	"minidraw/internal/cells"
 )
 
 // ID names a shape within its document. IDs are never reused, so other shapes
-// can refer to one and the reference stays unambiguous after deletions.
+// can refer to one and the reference stays unambiguous after deletions. Only
+// Restore winds the count back, together with the shapes that had the IDs.
 type ID int
 
 // Shape is one object of the drawing. The set of shapes is closed: Box, Line
@@ -20,13 +22,53 @@ type Shape interface {
 	// Contains reports whether p is on the shape: anywhere in a box, on a
 	// segment of a line, on a character of a text.
 	Contains(p Point) bool
+	// Group is the ID of the outermost group the shape is in, the one
+	// that is picked as a whole, or 0 if it is in none.
+	Group() ID
+	// Locked reports whether the shape itself is locked. What is locked
+	// is locked together with all that is grouped with it; see
+	// Document.Locked.
+	Locked() bool
 
 	paint(r *Raster, tag Tag)
+	member() *membership
+}
+
+// membership is what every shape has besides what it looks like: the
+// groups it is in and whether it is locked (see group.go).
+type membership struct {
+	// groups are the IDs of the groups the shape is in, from the innermost
+	// out, or nil. A group is nothing but its ID in the shapes that are
+	// in it.
+	groups []ID
+	locked bool
+}
+
+func (m *membership) Group() ID {
+	if len(m.groups) == 0 {
+		return 0
+	}
+	return m.groups[len(m.groups)-1]
+}
+
+func (m *membership) Locked() bool { return m.locked }
+
+func (m *membership) member() *membership { return m }
+
+// copy returns the membership with a list of groups of its own.
+func (m membership) copy() membership {
+	m.groups = slices.Clone(m.groups)
+	return m
+}
+
+func (m membership) same(o membership) bool {
+	return m.locked == o.locked && slices.Equal(m.groups, o.groups)
 }
 
 // Box is a rectangle outline with an optional label inside it.
 type Box struct {
 	id ID
+	membership
 	// Rect includes the border, so the smallest box is 2 by 2.
 	Rect Rect
 	// Label is the text as it was typed, which may hold several lines
@@ -97,7 +139,8 @@ func (b *Box) paintLabel(r *Raster, tag Tag, titleRows int) {
 // Line is a path of horizontal and vertical segments through Points. Each
 // point shares a row or a column with the next one.
 type Line struct {
-	id     ID
+	id ID
+	membership
 	Points []Point
 	// Ends is what the two ends carry, an arrow head and an attachment to a
 	// box: Ends[0] is the end at the first point, Ends[1] the one at the
@@ -182,7 +225,8 @@ func (l *Line) paint(r *Raster, tag Tag) {
 // starts one row lower in the same column. A character takes one cell or
 // two.
 type Text struct {
-	id      ID
+	id ID
+	membership
 	At      Point
 	Content string
 }

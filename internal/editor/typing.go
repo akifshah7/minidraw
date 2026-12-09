@@ -39,11 +39,18 @@ type typing struct {
 // and of boxes that overlap, the one showing on top.
 func (e *Editor) editUnderCursor() {
 	isText := func(s diagram.Shape) bool { _, ok := s.(*diagram.Text); return ok }
-	if t, ok := e.doc.TopAt(e.cursor, isText).(*diagram.Text); ok {
+	t, isT := e.doc.TopAt(e.cursor, isText).(*diagram.Text)
+	b := e.doc.BoxAt(e.cursor)
+	switch {
+	case isT && e.doc.Locked(t):
+		e.msg = e.lockedNote(t)
+	case isT:
 		e.startTyping(typing{text: t, orig: t.Content}, TypeText)
-	} else if b := e.doc.BoxAt(e.cursor); b != nil {
+	case b != nil && e.doc.Locked(b):
+		e.msg = e.lockedNote(b)
+	case b != nil:
 		e.startTyping(typing{box: b, orig: b.Label}, TypeLabel)
-	} else {
+	default:
 		e.msg = "Nothing to edit here: put the cursor on a box or a text"
 	}
 }
@@ -261,10 +268,12 @@ func (e *Editor) finishTyping() {
 	if strings.TrimSpace(content) == "" {
 		content = ""
 	}
+	e.did("text edit")
 	switch {
 	case t.box != nil:
 		// Spaces at the end of a label show nowhere.
 		t.box.Label = strings.TrimRight(content, "\n ")
+		e.did("label edit")
 		e.msg = e.cutNote(t.box, false)
 	case content == "":
 		// A text with nothing visible in it would be an object nobody can
@@ -274,6 +283,7 @@ func (e *Editor) finishTyping() {
 			e.msg = "Text removed"
 		}
 	case t.fresh:
+		e.did("new text")
 		if _, err := e.doc.AddText(t.text.At, content); err != nil {
 			e.msg = sentence(err)
 		}

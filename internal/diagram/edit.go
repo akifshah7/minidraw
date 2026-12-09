@@ -265,9 +265,14 @@ func (d *Document) within(shapes []Shape, dx, dy int) (int, int) {
 	if len(shapes) == 0 {
 		return 0, 0
 	}
-	all := Extent(shapes)
-	dx = min(max(dx, -all.X), d.w-1-all.Right())
-	dy = min(max(dy, -all.Y), d.h-1-all.Bottom())
+	return d.fit(Extent(shapes), dx, dy)
+}
+
+// fit cuts a step of dx columns and dy rows down to what leaves area, an
+// area of the canvas, on the canvas.
+func (d *Document) fit(area Rect, dx, dy int) (int, int) {
+	dx = min(max(dx, -area.X), d.w-1-area.Right())
+	dy = min(max(dy, -area.Y), d.h-1-area.Bottom())
 	return dx, dy
 }
 
@@ -307,19 +312,23 @@ func shift(shapes []Shape, dx, dy int) {
 
 // Clone returns a copy of s that is in no document and has no ID yet. The
 // copy of a line still names the boxes the line is attached to; Paste makes
-// that the copies of those boxes, if they are pasted with it.
+// that the copies of those boxes, if they are pasted with it. In the same
+// way the copy still names the groups that s is in, which Paste makes
+// groups of the copies. A copy is not locked: it is made to be put
+// somewhere.
 func Clone(s Shape) Shape {
+	in := membership{groups: slices.Clone(s.member().groups)}
 	switch s := s.(type) {
 	case *Box:
 		origin := s.id
 		if origin == 0 {
 			origin = s.origin
 		}
-		return &Box{Rect: s.Rect, Label: s.Label, Style: s.Style, origin: origin}
+		return &Box{membership: in, Rect: s.Rect, Label: s.Label, Style: s.Style, origin: origin}
 	case *Line:
-		return &Line{Points: append([]Point(nil), s.Points...), Ends: s.Ends}
+		return &Line{membership: in, Points: append([]Point(nil), s.Points...), Ends: s.Ends}
 	case *Text:
-		return &Text{At: s.At, Content: s.Content}
+		return &Text{membership: in, At: s.At, Content: s.Content}
 	}
 	return nil
 }
@@ -335,7 +344,11 @@ var pasteStep = Point{X: 2, Y: 1}
 // The copies keep their places relative to each other, so a line that ends
 // on a box copied with it ends on the copy of that box, and is attached to
 // the copy if it was attached to the box. An end attached to a box that is
-// not copied with it is free in the copy. Together they go where the top
+// not copied with it is free in the copy. The copies are grouped as the
+// shapes are, in groups of their own: a group that is copied with all it
+// has in it gives a group of the copies, groups inside it included. Of a
+// group that only one member is copied of, nothing is left in the copy.
+// Together they go where the top
 // left corner of their extent is at the cell at, with two exceptions:
 //
 //   - where they would not all be on the canvas there, they go as near to it
@@ -410,6 +423,25 @@ func (d *Document) Paste(shapes []Shape, at Point) ([]Shape, error) {
 					*a = Attach{}
 				}
 			}
+		}
+	}
+	// The groups of the copies are new groups, numbered in the order of
+	// the ones they are copies of, so that the same paste always gives
+	// the same numbers.
+	tidyGroups(copies)
+	var groups []ID
+	for g := range members(copies) {
+		groups = append(groups, g)
+	}
+	slices.Sort(groups)
+	regrouped := map[ID]ID{}
+	for _, g := range groups {
+		regrouped[g] = d.newID()
+	}
+	for _, s := range copies {
+		m := s.member()
+		for i, g := range m.groups {
+			m.groups[i] = regrouped[g]
 		}
 	}
 	d.shapes = append(d.shapes, copies...)

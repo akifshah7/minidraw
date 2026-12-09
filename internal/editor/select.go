@@ -21,12 +21,15 @@ type grab struct {
 	dx, dy int           // how far a Move has taken the shapes
 
 	// Resize changes either boxes, all by the same corner, with the cursor
-	// on that corner of lead, or one line, with the cursor on its point.
+	// on that corner of lead, or one line, with the cursor on its point,
+	// or, if frame is set, all the shapes as one, with the cursor on that
+	// corner of the area they take up together.
 	boxes  []*diagram.Box
 	lead   *diagram.Box
 	corner diagram.Corner
 	line   *diagram.Line
 	point  int
+	frame  bool
 }
 
 // Selected returns the selected shapes, bottom first.
@@ -53,42 +56,106 @@ var nowhere = diagram.Point{X: -1, Y: -1}
 // several are under it, the first press takes the one diagram.Pick puts
 // first and each further press in the same cell the next, round and round,
 // so that every one of them can be reached.
+//
+// A shape that is in a group is picked with all of its group, so the
+// selection is always whole groups, and what is locked is passed over.
 func (e *Editor) selectUnderCursor() {
-	here := e.doc.Pick(e.cursor)
+	here, locked := e.unitsAt(e.cursor)
 	if len(here) == 0 {
 		e.msg = "Nothing here to select: put the cursor on a shape"
+		if locked != nil {
+			e.msg = e.lockedNote(locked)
+		}
 		return
 	}
 	next := 0
-	if len(e.sel) == 1 && e.pickedAt == e.cursor {
-		for i, s := range here {
-			if e.sel[s.ID()] {
+	if e.pickedAt == e.cursor {
+		for i, unit := range here {
+			if len(unit) == len(e.sel) && e.sel[unit[0].ID()] {
 				next = (i + 1) % len(here)
 			}
 		}
 	}
 	clear(e.sel)
-	e.sel[here[next].ID()] = true
+	e.take(here[next])
 	e.pickedAt = e.cursor
 	if len(here) > 1 {
-		e.msg = fmt.Sprintf("%s: %d of %d here, s again for the next", describe(here[next]), next+1, len(here))
-	} else if b, ok := here[next].(*diagram.Box); ok {
+		e.msg = fmt.Sprintf("%s: %d of %d here, s again for the next", describeUnit(here[next]), next+1, len(here))
+	} else if b, ok := here[next][0].(*diagram.Box); ok && len(here[next]) == 1 {
 		e.msg = e.cutNote(b, false)
+	} else if len(here[next]) > 1 {
+		e.msg = describeUnit(here[next]) + ": G ungroups it"
 	}
 }
 
-// addUnderCursor adds the shape under the cursor to the selection, or takes
-// it out if it is in it already.
+// unitsAt returns what can be picked at p, the one to pick first at the
+// front (see diagram.Pick). Each is a shape in no group, or all the shapes
+// of a group, bottom first: the group is picked wherever one of its shapes
+// is. What is locked is not among them; locked is the first shape at p
+// that is, or nil.
+func (e *Editor) unitsAt(p diagram.Point) (units [][]diagram.Shape, locked diagram.Shape) {
+	seen := map[diagram.ID]bool{}
+	for _, s := range e.doc.Pick(p) {
+		key := s.Group()
+		if key == 0 {
+			key = s.ID()
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if e.doc.Locked(s) {
+			if locked == nil {
+				locked = s
+			}
+			continue
+		}
+		units = append(units, e.doc.Together(s))
+	}
+	return units, locked
+}
+
+// take adds the shapes to the selection.
+func (e *Editor) take(shapes []diagram.Shape) {
+	for _, s := range shapes {
+		e.sel[s.ID()] = true
+	}
+}
+
+// lockedNote says that s cannot be picked because it is locked.
+func (e *Editor) lockedNote(s diagram.Shape) string {
+	if s.Group() != 0 {
+		return describe(s) + " is in a group that is locked: K unlocks it"
+	}
+	return describe(s) + " is locked: K unlocks it"
+}
+
+// describeUnit names what is picked as one for a message: a shape, or a
+// group by the number of its shapes.
+func describeUnit(shapes []diagram.Shape) string {
+	if len(shapes) == 1 && shapes[0].Group() == 0 {
+		return describe(shapes[0])
+	}
+	return fmt.Sprintf("Group of %d shapes", len(shapes))
+}
+
+// addUnderCursor adds the shape under the cursor to the selection, with
+// its group if it is in one, or takes it out if it is in it already.
 func (e *Editor) addUnderCursor() {
-	here := e.doc.Pick(e.cursor)
+	here, locked := e.unitsAt(e.cursor)
 	if len(here) == 0 {
 		e.msg = "Nothing here to add: put the cursor on a shape"
+		if locked != nil {
+			e.msg = e.lockedNote(locked)
+		}
 		return
 	}
-	if id := here[0].ID(); e.sel[id] {
-		delete(e.sel, id)
+	if e.sel[here[0][0].ID()] {
+		for _, s := range here[0] {
+			delete(e.sel, s.ID())
+		}
 	} else {
-		e.sel[id] = true
+		e.take(here[0])
 	}
 	e.pickedAt = nowhere
 }
@@ -124,16 +191,51 @@ func (e *Editor) areaKey(k input.Key) {
 	case k.Code == input.Esc, isInterrupt(k):
 		e.mode = Normal
 	case isEnter(k), k.Is('v', 0):
-		inside := e.doc.Within(diagram.RectFromCorners(e.anchor, e.cursor))
+		inside := e.within(diagram.RectFromCorners(e.anchor, e.cursor))
 		if len(inside) == 0 {
 			e.msg = "Nothing lies wholly inside this area"
+			if len(e.doc.Within(diagram.RectFromCorners(e.anchor, e.cursor))) > 0 {
+				e.msg = "Only locked shapes or parts of groups lie inside this area"
+			}
 			return
 		}
-		for _, s := range inside {
-			e.sel[s.ID()] = true
-		}
+		e.take(inside)
 		e.pickedAt, e.mode = nowhere, Normal
 	}
+}
+
+// within returns what an area takes: the shapes that lie wholly inside it,
+// bottom first, but of a group either all of its shapes or none, and
+// nothing that is locked.
+func (e *Editor) within(area diagram.Rect) []diagram.Shape {
+	inside := e.doc.Within(area)
+	in := map[diagram.ID]bool{}
+	for _, s := range inside {
+		in[s.ID()] = true
+	}
+	whole := map[diagram.ID]bool{} // by group: whether all of it is inside and none of it locked
+	var out []diagram.Shape
+	for _, s := range inside {
+		g := s.Group()
+		if g == 0 {
+			if !s.Locked() {
+				out = append(out, s)
+			}
+			continue
+		}
+		ok, known := whole[g]
+		if !known {
+			ok = true
+			for _, o := range e.doc.Together(s) {
+				ok = ok && in[o.ID()] && !o.Locked()
+			}
+			whole[g] = ok
+		}
+		if ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // shownSelected returns the IDs of the shapes to draw as selected: the
@@ -146,7 +248,7 @@ func (e *Editor) shownSelected() map[diagram.ID]bool {
 	for id := range e.sel {
 		shown[id] = true
 	}
-	for _, s := range e.doc.Within(diagram.RectFromCorners(e.anchor, e.cursor)) {
+	for _, s := range e.within(diagram.RectFromCorners(e.anchor, e.cursor)) {
 		shown[s.ID()] = true
 	}
 	return shown
@@ -190,6 +292,7 @@ func (e *Editor) setStyle(style diagram.Style) {
 		e.msg = "Only boxes have a style: select a box"
 		return
 	}
+	e.did("style change")
 	var keys []string
 	for i, s := range styleKeys {
 		keys = append(keys, fmt.Sprintf("%d %s", i+1, s))
@@ -232,6 +335,7 @@ func (e *Editor) toggleArrows(end int) {
 	for _, l := range lines {
 		l.Ends[end].Arrow = on
 	}
+	e.did("arrow head change")
 	state := "off"
 	if on {
 		state = "on"
@@ -247,8 +351,7 @@ func (e *Editor) toggleArrows(end int) {
 
 // drawAreaFrame outlines the area being marked. Only blank cells get the
 // outline, so that it never hides the drawing.
-func (e *Editor) drawAreaFrame(r *diagram.Raster) {
-	area := diagram.RectFromCorners(e.anchor, e.cursor)
+func (e *Editor) drawAreaFrame(r *diagram.Raster, area diagram.Rect) {
 	dot := func(p diagram.Point) {
 		if r.At(p).Rune() == ' ' {
 			r.Mark(p, areaFrame, tagActive)
@@ -272,12 +375,15 @@ const nothingSelected = "Nothing selected: s selects the shape under the cursor"
 // selected now.
 func (e *Editor) haveSelection() bool {
 	if len(e.sel) == 0 {
-		here := e.doc.Pick(e.cursor)
+		here, locked := e.unitsAt(e.cursor)
 		if len(here) == 0 {
 			e.msg = nothingSelected
+			if locked != nil {
+				e.msg = e.lockedNote(locked)
+			}
 			return false
 		}
-		e.sel[here[0].ID()] = true
+		e.take(here[0])
 		e.pickedAt = nowhere
 	}
 	return true
@@ -299,12 +405,16 @@ func (e *Editor) grabSelection() bool {
 // line ends that the change has left on a box, or one cell short of it, are
 // joined to the box as they are when a line or a box is placed.
 func (e *Editor) release(keep bool) {
-	g := e.grab
+	g, was := e.grab, e.mode
 	e.grab, e.mode = grab{}, Normal
 	if !keep {
 		g.drag.Cancel()
 		e.cursor = g.cursor
 		return
+	}
+	e.did("move")
+	if was == Resize {
+		e.did("resize")
 	}
 	e.msg = e.cutNotes(g.boxes)
 	attached := e.join()
@@ -359,6 +469,10 @@ func (e *Editor) attachedNote(l *diagram.Line) string {
 	return "Attached to " + strings.Join(names, " and ")
 }
 
+// tiedNote is for a group that is nothing but lines between boxes that are
+// not in it: they stay on their boxes, so there is nothing to move.
+const tiedNote = "Nothing to move: these lines are attached to boxes at both ends"
+
 func (e *Editor) startMove() {
 	if e.grabSelection() {
 		e.mode = Move
@@ -369,6 +483,10 @@ func (e *Editor) moveKey(k input.Key) {
 	g := &e.grab
 	dx, dy, isArrow := arrow(k)
 	switch {
+	case isArrow && e.snapping():
+		dx, dy = e.moveToLine(dx, dy)
+		g.dx, g.dy = g.dx+dx, g.dy+dy
+		e.cursor = e.onCanvas(diagram.Point{X: g.cursor.X + g.dx, Y: g.cursor.Y + g.dy})
 	case isArrow:
 		dx, dy = g.drag.Move(dx, dy)
 		switch {
@@ -376,6 +494,8 @@ func (e *Editor) moveKey(k input.Key) {
 			e.msg = behindNote(g.drag)
 		case g.drag.Squeezed:
 			e.msg = "No room: a line attached to the box needs a cell beside it"
+		case g.drag.Tied:
+			e.msg = tiedNote
 		default:
 			e.msg = "No room: the selection has reached the edge of the canvas"
 		}
@@ -410,11 +530,19 @@ func (e *Editor) startResize() {
 	distance := func(p diagram.Point) int {
 		return max(p.X-e.cursor.X, e.cursor.X-p.X) + max(p.Y-e.cursor.Y, e.cursor.Y-p.Y)
 	}
+	// Ties go to the bottom right corner, the one a box is usually
+	// stretched by.
+	corners := []diagram.Corner{diagram.BottomRight, diagram.BottomLeft, diagram.TopRight, diagram.TopLeft}
 	switch {
+	case asOne(g.shapes):
+		g.frame = true
+		frame := g.drag.Frame()
+		for i, c := range corners {
+			if i == 0 || distance(corner(frame, c)) < distance(corner(frame, g.corner)) {
+				g.corner = c
+			}
+		}
 	case len(g.boxes) > 0:
-		// Ties go to the bottom right corner, the one a box is usually
-		// stretched by.
-		corners := []diagram.Corner{diagram.BottomRight, diagram.BottomLeft, diagram.TopRight, diagram.TopLeft}
 		for _, b := range g.boxes {
 			for _, c := range corners {
 				if g.lead == nil || distance(b.Corner(c)) < distance(g.lead.Corner(g.corner)) {
@@ -442,10 +570,33 @@ func (e *Editor) startResize() {
 	e.cursor = e.handle()
 }
 
+// asOne reports whether the shapes are resized as one, by the corners of
+// the area they take up together: several shapes with a group among them.
+// Boxes that are in no group each change by the same amount instead.
+func asOne(shapes []diagram.Shape) bool {
+	if len(shapes) < 2 {
+		return false
+	}
+	for _, s := range shapes {
+		if s.Group() != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// corner returns the cell of the given corner of r.
+func corner(r diagram.Rect, c diagram.Corner) diagram.Point {
+	return (&diagram.Box{Rect: r}).Corner(c)
+}
+
 // handle is the cell of the corner or point that Resize is moving.
 func (e *Editor) handle() diagram.Point {
-	if g := &e.grab; g.line != nil {
+	switch g := &e.grab; {
+	case g.line != nil:
 		return g.line.Points[g.point]
+	case g.frame:
+		return corner(g.drag.Frame(), g.corner)
 	}
 	return e.grab.lead.Corner(e.grab.corner)
 }
@@ -455,8 +606,28 @@ func (e *Editor) resizeKey(k input.Key) {
 	dx, dy, isArrow := arrow(k)
 	switch {
 	case isArrow && g.line != nil:
+		// A point lands on the grid, if shapes do, but not an end that
+		// slides along the side of its box.
+		var landing *diagram.Point
+		var putBack func()
+		if e.snapping() && !e.slides(g.line, g.point, dx, dy) {
+			to, ok := e.pointToLine(dx, dy)
+			if !ok {
+				e.msg = noLine
+				break
+			}
+			from := g.line.Points[g.point]
+			dx, dy, landing = to.X-from.X, to.Y-from.Y, &to
+			putBack = diagram.Remember([]diagram.Shape{g.line})
+		}
 		was := g.line.Ends
 		at, err := e.doc.MoveLinePoint(g.line, g.point, dx, dy)
+		if landing != nil && err == nil && g.line.Points[at] != *landing {
+			// It went part of the way, which is not on the grid.
+			putBack()
+			e.msg = pastLine
+			break
+		}
 		switch {
 		case errors.Is(err, diagram.ErrOutside):
 			e.msg = "No room: the line would leave the canvas"
@@ -470,6 +641,20 @@ func (e *Editor) resizeKey(k input.Key) {
 			if b := e.doc.Box(was[i].Attach.Box); b != nil && end.Attach.Box == 0 {
 				e.msg = "Came off " + count([]diagram.Shape{b}) + ": an end put on a box is attached to it"
 			}
+		}
+	case isArrow && e.snapping():
+		e.resizeToLine(dx, dy)
+	case isArrow && g.frame:
+		dx, dy = g.drag.Scale(g.corner, dx, dy)
+		switch {
+		case dx != 0 || dy != 0:
+			e.msg = behindNote(g.drag)
+		case g.drag.Squeezed:
+			e.msg = "No room: a line attached to a box needs a cell beside it"
+		case g.drag.Tied:
+			e.msg = tiedNote
+		default:
+			e.msg = "No room: this is as small or as far as the shapes go"
 		}
 	case isArrow:
 		dx, dy = g.drag.Resize(g.boxes, g.corner, dx, dy)
@@ -518,7 +703,8 @@ func (e *Editor) removeSelection() []diagram.Shape {
 
 func (e *Editor) deleteSelection() {
 	if shapes := e.removeSelection(); len(shapes) > 0 {
-		e.msg = "Deleted " + count(shapes)
+		e.did("delete")
+		e.msg = "Deleted " + count(shapes) + ": u undoes it"
 	}
 }
 
@@ -544,8 +730,12 @@ func (e *Editor) copySelection() {
 }
 
 func (e *Editor) cutSelection() {
+	// Copied while they are still in the drawing: a group is nothing but
+	// what its shapes say, and they stop saying it as they go.
+	clip := clones(e.Selected())
 	if shapes := e.removeSelection(); len(shapes) > 0 {
-		e.clip = clones(shapes)
+		e.clip = clip
+		e.did("cut")
 		e.msg = "Cut " + count(e.clip) + ": p pastes at the cursor"
 	}
 }
@@ -569,6 +759,7 @@ func (e *Editor) paste() {
 	wanted := diagram.Extent(e.clip)
 	wanted.X, wanted.Y = e.cursor.X, e.cursor.Y
 	landed, ok := e.addCopies(e.clip, e.cursor)
+	e.did("paste")
 	switch {
 	case !ok || landed == e.cursor:
 	case !e.doc.Bounds().ContainsRect(wanted):
@@ -589,6 +780,7 @@ func (e *Editor) duplicate() {
 	from := diagram.Extent(shapes)
 	// Pasted where the originals are, the copies step aside by themselves.
 	landed, ok := e.addCopies(shapes, diagram.Point{X: from.X, Y: from.Y})
+	e.did("duplicate")
 	if ok {
 		// The cursor goes along, to be on the copy where it was on the
 		// original.
@@ -614,4 +806,107 @@ func (e *Editor) addCopies(shapes []diagram.Shape, at diagram.Point) (landed dia
 	}
 	all := diagram.Extent(copies)
 	return diagram.Point{X: all.X, Y: all.Y}, true
+}
+
+// group makes one group of what is selected: shapes, and groups, which
+// stay groups inside the new one.
+func (e *Editor) group() {
+	shapes := e.Selected()
+	switch {
+	case len(shapes) == 0:
+		e.msg = "Nothing selected: select the shapes to group with s and a, or with v"
+	case diagram.Units(shapes) < 2 && shapes[0].Group() != 0:
+		e.msg = "That is one group already: a adds more to group it with, G ungroups it"
+	case diagram.Units(shapes) < 2:
+		e.msg = "A group needs two or more shapes: a adds the shape under the cursor"
+	default:
+		if _, err := e.doc.Group(shapes); err != nil {
+			e.msg = sentence(err)
+			return
+		}
+		e.did("group")
+		e.msg = fmt.Sprintf("Grouped %d shapes: s picks them as one, G ungroups", len(shapes))
+	}
+}
+
+// ungroup takes apart each group that is selected, by one level: what was
+// in it is on its own again, and the groups that were in it are still
+// groups. It all stays selected, so doing it again takes those apart.
+func (e *Editor) ungroup() {
+	if !e.haveSelection() {
+		return
+	}
+	shapes := e.Selected()
+	if e.doc.Ungroup(shapes) == 0 {
+		e.msg = "No group here to ungroup: g groups what is selected"
+		return
+	}
+	e.did("ungroup")
+	groups := map[diagram.ID]bool{}
+	for _, s := range shapes {
+		if g := s.Group(); g != 0 {
+			groups[g] = true
+		}
+	}
+	// What is selected now, which is what G takes apart next.
+	var parts []string
+	if n := diagram.Units(shapes) - len(groups); n > 0 {
+		parts = append(parts, plural(n, "shape"))
+	}
+	if n := len(groups); n > 0 {
+		parts = append(parts, plural(n, "group"))
+	}
+	e.msg = "Ungrouped: " + strings.Join(parts, " and ") + ", each on its own now"
+}
+
+// plural counts things for a message: 1 shape, 2 shapes.
+func plural(n int, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
+}
+
+// lock locks what is selected, which is then no longer selected: nothing
+// that is locked can be.
+func (e *Editor) lock() {
+	if !e.haveSelection() {
+		return
+	}
+	shapes := e.Selected()
+	e.doc.Lock(shapes, true)
+	e.deselect()
+	e.did("lock")
+	e.msg = "Locked " + count(shapes) + ": K with the cursor on it unlocks it"
+}
+
+// unlock unlocks the locked shape under the cursor, with its group, and
+// selects it, since it is likely to be changed next.
+func (e *Editor) unlock() {
+	for _, s := range e.doc.Pick(e.cursor) {
+		if !e.doc.Locked(s) {
+			continue
+		}
+		shapes := e.doc.Together(s)
+		e.doc.Lock(shapes, false)
+		e.deselect()
+		e.take(shapes)
+		e.did("unlock")
+		e.msg = "Unlocked " + count(shapes)
+		return
+	}
+	locked := 0
+	for _, s := range e.doc.Shapes() {
+		if e.doc.Locked(s) {
+			locked++
+		}
+	}
+	switch locked {
+	case 0:
+		e.msg = "Nothing is locked: k locks what is selected"
+	case 1:
+		e.msg = "Nothing locked here: put the cursor on the locked shape"
+	default:
+		e.msg = fmt.Sprintf("Nothing locked here: put the cursor on one of the %d locked shapes", locked)
+	}
 }
