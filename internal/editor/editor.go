@@ -63,7 +63,8 @@ var hints = [...][]string{
 		"Enter  Esc",
 	},
 	PlaceLine: {
-		"Enter place  Esc cancel  Tab other bend  arrows move the end",
+		"Enter place  Esc cancel  Tab other bend  > < arrow heads  arrows move the end",
+		"Enter place  Esc cancel  Tab other bend  > < arrow heads",
 		"Enter place  Esc cancel  Tab other bend",
 		"Enter place  Esc cancel",
 		"Enter  Esc",
@@ -104,6 +105,7 @@ var typingHints = []string{
 
 // selectionHints replace the Normal reminders while something is selected.
 var selectionHints = []string{
+	"m move  r resize  d delete  c copy  x cut  + duplicate  1-5 style  > < arrow heads  a add/remove  v add area  Esc deselect",
 	"m move  r resize  d delete  c copy  x cut  + duplicate  1-5 style  a add/remove  v add area  Esc deselect",
 	"m move  r resize  d delete  c copy  x cut  + dup  1-5 style  a add  v area  Esc deselect",
 	"m move  r resize  d delete  c copy  x cut  + dup  1-5 style  a add",
@@ -113,6 +115,17 @@ var selectionHints = []string{
 	"m r d c x + 1-5 a v  Esc",
 	"Esc deselect",
 }
+
+// lineSelectionHints are the selection reminders when only lines are
+// selected: those have arrow heads to set where boxes have a style.
+var lineSelectionHints = func() []string {
+	var out []string
+	for _, h := range selectionHints[1:] {
+		h = strings.Replace(h, "1-5 style", "> < arrows", 1)
+		out = append(out, strings.Replace(h, "+ 1-5 a", "+ > < a", 1))
+	}
+	return out
+}()
 
 // lineResizeHints replace the Resize reminders when it is a line that is
 // being changed.
@@ -164,7 +177,10 @@ type Editor struct {
 	// downFirst makes a bent line leave its start vertically instead of
 	// horizontally.
 	downFirst bool
-	typing    typing
+	// arrows says which ends of the line being placed get an arrow head:
+	// its start and its end.
+	arrows [2]bool
+	typing typing
 
 	// sel holds the IDs of the selected shapes.
 	sel map[diagram.ID]bool
@@ -255,7 +271,7 @@ func (e *Editor) normalKey(k input.Key) {
 		e.anchor, e.mode = e.cursor, PlaceBox
 	case k.Is('l', 0):
 		e.deselect()
-		e.anchor, e.downFirst, e.mode = e.cursor, false, PlaceLine
+		e.anchor, e.downFirst, e.arrows, e.mode = e.cursor, false, [2]bool{}, PlaceLine
 	case k.Is('t', 0):
 		e.deselect()
 		e.startTyping(typing{text: &diagram.Text{At: e.cursor}, fresh: true}, TypeText)
@@ -283,6 +299,10 @@ func (e *Editor) normalKey(k input.Key) {
 		e.duplicate()
 	case k.Code == input.Rune && k.Mod == 0 && k.Rune >= '1' && int(k.Rune-'1') < len(styleKeys):
 		e.setStyle(styleKeys[k.Rune-'1'])
+	case k.Is('<', 0):
+		e.toggleArrows(0)
+	case k.Is('>', 0):
+		e.toggleArrows(1)
 	case k.Code == input.Esc:
 		e.deselect()
 	case k.Is('q', 0), isInterrupt(k):
@@ -339,6 +359,10 @@ func (e *Editor) placeKey(k input.Key) {
 		e.mode = Normal
 	case k.Code == input.Tab && e.mode == PlaceLine:
 		e.downFirst = !e.downFirst
+	case k.Is('<', 0) && e.mode == PlaceLine:
+		e.arrows[0] = !e.arrows[0]
+	case k.Is('>', 0) && e.mode == PlaceLine:
+		e.arrows[1] = !e.arrows[1]
 	// Pressing the key that started the shape a second time places it too.
 	case e.mode == PlaceBox && (isEnter(k) || k.Is('b', 0)):
 		e.placeBox()
@@ -358,8 +382,11 @@ func (e *Editor) placeBox() {
 		e.msg = sentence(err)
 		return
 	}
-	// Lines that stop just short of the new box now reach it.
-	e.doc.SnapLines()
+	// Lines that stop just short of the new box now reach it, and the ones
+	// that end on it are attached to it. One between other boxes that it
+	// was put on goes round it.
+	e.join()
+	e.doc.GoRound([]*diagram.Box{b})
 	e.startTyping(typing{box: b}, TypeLabel)
 }
 
@@ -368,17 +395,29 @@ func (e *Editor) placeLine() {
 		e.msg = "Move first: the line needs somewhere to end"
 		return
 	}
-	if _, err := e.doc.AddLine(e.linePath()...); err != nil {
+	l, err := e.doc.AddLine(e.linePath()...)
+	if err != nil {
 		e.msg = sentence(err)
 		return
 	}
+	l.Ends[0].Arrow, l.Ends[1].Arrow = e.arrows[0], e.arrows[1]
+	e.join()
+	e.msg = e.attachedNote(l)
 	e.mode = Normal
 }
 
+// placing is the line that placing would add now, for the preview.
+func (e *Editor) placing() *diagram.Line {
+	l := &diagram.Line{Points: e.linePath()}
+	l.Ends[0].Arrow, l.Ends[1].Arrow = e.arrows[0], e.arrows[1]
+	return l
+}
+
 // linePath is the route of the line being placed: straight if the cursor is
-// level with or directly above or below the start, otherwise with one bend,
-// and with either end moved onto a box edge it stops just short of. It must
-// not be called while the cursor is still on the start.
+// level with or directly above or below the start, otherwise with one bend.
+// Either end is moved onto a box edge it stops just short of, and an end
+// inside a box that hides the line there is cut back to the edge the line
+// crosses. It must not be called while the cursor is still on the start.
 func (e *Editor) linePath() []diagram.Point {
 	a, c := e.anchor, e.cursor
 	pts := []diagram.Point{a, c}
@@ -389,7 +428,7 @@ func (e *Editor) linePath() []diagram.Point {
 		}
 		pts = []diagram.Point{a, bend, c}
 	}
-	return diagram.SnapEnds(pts, e.doc.Boxes())
+	return diagram.JoinEnds(pts, e.doc.Boxes())
 }
 
 // sentence turns an error into a status line message.
@@ -532,7 +571,7 @@ func (e *Editor) shapesToDraw() (shapes []diagram.Shape, active diagram.Shape) {
 		}
 	case PlaceLine:
 		if e.anchor != e.cursor {
-			return with(&diagram.Line{Points: e.linePath()})
+			return with(e.placing())
 		}
 	case TypeText:
 		if e.typing.fresh {
@@ -546,13 +585,14 @@ func (e *Editor) shapesToDraw() (shapes []diagram.Shape, active diagram.Shape) {
 }
 
 // shapesWithBox returns the drawing with box added: the lines it would pull
-// onto its edges are shown already pulled, without touching the document.
+// onto its edges are shown already pulled, and the ones that would end
+// inside it already cut back to its edge, without touching the document.
 func (e *Editor) shapesWithBox(box *diagram.Box) ([]diagram.Shape, diagram.Shape) {
 	boxes := append(e.doc.Boxes(), box)
 	var shapes []diagram.Shape
 	for _, s := range e.doc.Shapes() {
 		if l, ok := s.(*diagram.Line); ok {
-			s = &diagram.Line{Points: diagram.SnapEnds(l.Points, boxes)}
+			s = &diagram.Line{Points: l.Joined(boxes), Ends: l.Ends}
 		}
 		shapes = append(shapes, s)
 	}
@@ -585,6 +625,9 @@ func (e *Editor) statusDetail() string {
 func (e *Editor) hints() []string {
 	switch {
 	case e.mode == Normal && len(e.sel) > 0:
+		if e.onlyLinesSelected() {
+			return lineSelectionHints
+		}
 		return selectionHints
 	case e.mode == Resize && e.grab.line != nil:
 		return lineResizeHints

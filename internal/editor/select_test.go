@@ -3,6 +3,7 @@ package editor_test
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"strings"
 	"testing"
 
@@ -356,16 +357,18 @@ func TestMoveSelection(t *testing.T) {
 	s.play("<Right*3><Down*4>")
 	s.wantStatus(" MOVE  17,7  +3,+4 │ ")
 	s.wantCursorOn(17, 7)
-	// The box is now under the text, which shows on top of its edge.
+	// The box is now under the text, which shows on top of its edge. The
+	// line is selected too, but its other end is on the db box, which is
+	// not: it stays on both boxes.
 	s.wantCanvas(`
 
                     ┌─────────┐
                     │         │
-                    │   db    │
-                    │         │
-     ┌────◆────┐    └─────────┘
-     │         │
-    n◆tesapi   ◆───◆────
+                 ┌◆─┤   db    │
+                 │  │         │
+     ┌────◆────┐ ◆  └─────────┘
+     │         │ │
+    n◆tesapi   ◆◆┘
      │         │
      └────◆────┘
 `)
@@ -375,7 +378,8 @@ func TestMoveSelection(t *testing.T) {
 	if api.Rect != (diagram.Rect{X: 5, Y: 5, W: 11, H: 5}) {
 		t.Errorf("box after the move: %+v", api.Rect)
 	}
-	if line.Points[0] != (diagram.Point{X: 15, Y: 7}) || line.Points[1] != (diagram.Point{X: 23, Y: 7}) {
+	moved := []diagram.Point{{X: 15, Y: 7}, {X: 17, Y: 7}, {X: 17, Y: 3}, {X: 20, Y: 3}}
+	if !slices.Equal(line.Points, moved) {
 		t.Errorf("line after the move: %v", line.Points)
 	}
 
@@ -386,7 +390,7 @@ func TestMoveSelection(t *testing.T) {
 	s.play("<Esc>")
 	s.wantMode(editor.Normal)
 	s.wantCursorOn(17, 7)
-	if api.Rect != (diagram.Rect{X: 5, Y: 5, W: 11, H: 5}) || line.Points[1] != (diagram.Point{X: 23, Y: 7}) {
+	if api.Rect != (diagram.Rect{X: 5, Y: 5, W: 11, H: 5}) || !slices.Equal(line.Points, moved) {
 		t.Errorf("after Esc: box %+v, line %v", api.Rect, line.Points)
 	}
 
@@ -522,20 +526,20 @@ func TestResizeSeveralBoxesTogether(t *testing.T) {
 	s.wantCursorOn(30, 5)
 	s.play("<Right*2><Down>")
 	s.wantStatus(" RESIZE  32,6  13x6 │ ")
-	// Both boxes grew by the same amount; the line and the text are as
-	// they were, so the line now enters the api box.
+	// Both boxes grew by the same amount. The text is as it was, and the
+	// line still runs from the one box to the other, in the row it was in.
 	s.wantCanvas(`
 
   ┌─────◆─────┐     ┌─────◆─────┐
   │           │     │           │
-  ◆    api    ◆─◆───◆    db     ◆
+  ◆    api    ◆──◆──◆    db     ◆
   │           │     │           │
   │           │     │           │
   └─────◆─────┘     └─────◆─────┘
    ◆notes◆
 `)
-	if len(line.Points) != 2 || line.Points[0].X != 12 || line.Points[1].X != 20 || notes.At.X != 4 {
-		t.Errorf("line %v and text at %v changed with the boxes", line.Points, notes.At)
+	if want := []diagram.Point{{X: 14, Y: 3}, {X: 20, Y: 3}}; !slices.Equal(line.Points, want) || notes.At.X != 4 {
+		t.Errorf("line %v and text at %v", line.Points, notes.At)
 	}
 
 	// Shrinking stops for both when the smaller one cannot shrink further.

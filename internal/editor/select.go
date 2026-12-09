@@ -11,12 +11,13 @@ import (
 
 // grab is the state of Move and Resize. The shapes are changed in the
 // document as the keys come in, so they are drawn exactly as they will be
-// left; restore undoes all of it if the change is cancelled.
+// left, the lines attached to them included; drag undoes all of it if the
+// change is cancelled.
 type grab struct {
-	shapes  []diagram.Shape
-	restore func()
-	cursor  diagram.Point // where the cursor was at the start
-	dx, dy  int           // how far a Move has taken the shapes
+	shapes []diagram.Shape
+	drag   *diagram.Drag
+	cursor diagram.Point // where the cursor was at the start
+	dx, dy int           // how far a Move has taken the shapes
 
 	// Resize changes either boxes, all by the same corner, with the cursor
 	// on that corner of lead, or one line, with the cursor on its point.
@@ -196,6 +197,53 @@ func (e *Editor) setStyle(style diagram.Style) {
 	e.msg = strings.ToUpper(name[:1]) + name[1:] + ": " + strings.Join(keys, "  ")
 }
 
+// onlyLinesSelected reports whether the selection is lines and nothing
+// else.
+func (e *Editor) onlyLinesSelected() bool {
+	shapes := e.Selected()
+	for _, s := range shapes {
+		if _, ok := s.(*diagram.Line); !ok {
+			return false
+		}
+	}
+	return len(shapes) > 0
+}
+
+// toggleArrows puts an arrow head on one end of every selected line, the
+// start (0) or the end (1), or takes the heads off if they all have one
+// there. Boxes and texts selected along with them have no ends.
+func (e *Editor) toggleArrows(end int) {
+	if !e.haveSelection() {
+		return
+	}
+	var lines []*diagram.Line
+	on := false
+	for _, s := range e.Selected() {
+		if l, ok := s.(*diagram.Line); ok {
+			lines = append(lines, l)
+			on = on || !l.Ends[end].Arrow
+		}
+	}
+	if len(lines) == 0 {
+		e.msg = "Only lines have arrow heads: select a line"
+		return
+	}
+	for _, l := range lines {
+		l.Ends[end].Arrow = on
+	}
+	state := "off"
+	if on {
+		state = "on"
+	}
+	which := fmt.Sprintf("at the %s of %d lines", [2]string{"start", "end"}[end], len(lines))
+	if len(lines) == 1 {
+		pts := lines[0].Points
+		at := pts[end*(len(pts)-1)]
+		which = fmt.Sprintf("at %d,%d", at.X, at.Y)
+	}
+	e.msg = "Arrow head " + state + " " + which + ": > end  < start"
+}
+
 // drawAreaFrame outlines the area being marked. Only blank cells get the
 // outline, so that it never hides the drawing.
 func (e *Editor) drawAreaFrame(r *diagram.Raster) {
@@ -241,20 +289,73 @@ func (e *Editor) grabSelection() bool {
 		return false
 	}
 	shapes := e.Selected()
-	e.grab = grab{shapes: shapes, restore: diagram.Remember(shapes), cursor: e.cursor}
+	e.grab = grab{shapes: shapes, drag: e.doc.Drag(shapes), cursor: e.cursor}
 	return true
 }
 
 // release ends Move or Resize. If keep is false everything goes back to how
-// it was when the mode was entered, the cursor included.
+// it was when the mode was entered, the cursor included. If it is true, the
+// line ends that the change has left on a box, or one cell short of it, are
+// joined to the box as they are when a line or a box is placed.
 func (e *Editor) release(keep bool) {
-	if !keep {
-		e.grab.restore()
-		e.cursor = e.grab.cursor
-	} else if e.mode == Resize {
-		e.msg = e.cutNotes(e.grab.boxes)
-	}
+	g := e.grab
 	e.grab, e.mode = grab{}, Normal
+	if !keep {
+		g.drag.Cancel()
+		e.cursor = g.cursor
+		return
+	}
+	e.msg = e.cutNotes(g.boxes)
+	attached := e.join()
+	if e.msg == "" && g.drag != nil {
+		e.msg = behindNote(g.drag)
+	}
+	switch {
+	case e.msg != "":
+	case g.line != nil:
+		e.msg = e.attachedNote(g.line)
+	case attached == 1:
+		e.msg = "Attached a line end to the box it is on now"
+	case attached > 1:
+		e.msg = fmt.Sprintf("Attached %d line ends to the boxes they are on now", attached)
+	}
+}
+
+// join brings the free ends of lines onto the box edges they stop just
+// short of and attaches every free end that is on a box. It is for when a
+// change to the drawing is finished. It returns how many ends it attached.
+func (e *Editor) join() int {
+	e.doc.SnapLines()
+	return e.doc.AttachLines()
+}
+
+// behindNote says that a change has left lines passing behind boxes, which
+// they do only where they have no way round, or nothing if it has not.
+func behindNote(drag *diagram.Drag) string {
+	switch drag.Behind {
+	case 0:
+		return ""
+	case 1:
+		return "No way round: a line passes behind a box"
+	}
+	return fmt.Sprintf("No way round: %d lines pass behind boxes", drag.Behind)
+}
+
+// attachedNote says which boxes a line is attached to, or nothing if it is
+// attached to none.
+func (e *Editor) attachedNote(l *diagram.Line) string {
+	var names []string
+	for i, end := range l.Ends {
+		b := e.doc.Box(end.Attach.Box)
+		if b == nil || (i == 1 && end.Attach.Box == l.Ends[0].Attach.Box) {
+			continue // free, or on the same box as the other end
+		}
+		names = append(names, count([]diagram.Shape{b}))
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "Attached to " + strings.Join(names, " and ")
 }
 
 func (e *Editor) startMove() {
@@ -268,8 +369,13 @@ func (e *Editor) moveKey(k input.Key) {
 	dx, dy, isArrow := arrow(k)
 	switch {
 	case isArrow:
-		dx, dy = e.doc.MoveShapes(g.shapes, dx, dy)
-		if dx == 0 && dy == 0 {
+		dx, dy = g.drag.Move(dx, dy)
+		switch {
+		case dx != 0 || dy != 0:
+			e.msg = behindNote(g.drag)
+		case g.drag.Squeezed:
+			e.msg = "No room: a line attached to the box needs a cell beside it"
+		default:
 			e.msg = "No room: the selection has reached the edge of the canvas"
 		}
 		g.dx, g.dy = g.dx+dx, g.dy+dy
@@ -348,16 +454,30 @@ func (e *Editor) resizeKey(k input.Key) {
 	dx, dy, isArrow := arrow(k)
 	switch {
 	case isArrow && g.line != nil:
+		was := g.line.Ends
 		at, err := e.doc.MoveLinePoint(g.line, g.point, dx, dy)
 		switch {
 		case errors.Is(err, diagram.ErrOutside):
 			e.msg = "No room: the line would leave the canvas"
+		case errors.Is(err, diagram.ErrSideEnd):
+			e.msg = "No room: the end stays between the corners of this side"
 		case err != nil:
 			e.msg = "No room: a line cannot end where it starts"
 		}
 		g.point = at
+		for i, end := range g.line.Ends {
+			if b := e.doc.Box(was[i].Attach.Box); b != nil && end.Attach.Box == 0 {
+				e.msg = "Came off " + count([]diagram.Shape{b}) + ": an end put on a box is attached to it"
+			}
+		}
 	case isArrow:
-		if dx, dy = e.doc.ResizeBoxes(g.boxes, g.corner, dx, dy); dx == 0 && dy == 0 {
+		dx, dy = g.drag.Resize(g.boxes, g.corner, dx, dy)
+		switch {
+		case dx != 0 || dy != 0:
+			e.msg = behindNote(g.drag)
+		case g.drag.Squeezed:
+			e.msg = "No room: a line attached to the box needs a cell beside it"
+		default:
 			e.msg = "No room: a box stays on the canvas and at least 2 by 2"
 		}
 	case k.Code == input.Tab && g.line != nil:
@@ -484,6 +604,9 @@ func (e *Editor) addCopies(shapes []diagram.Shape, at diagram.Point) (landed dia
 		e.msg = sentence(err)
 		return at, false
 	}
+	// A copy that lands with a line end on a box, or a box on a line end,
+	// is joined to it like anything placed there.
+	e.join()
 	e.deselect()
 	for _, s := range copies {
 		e.sel[s.ID()] = true

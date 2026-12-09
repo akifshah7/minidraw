@@ -6,6 +6,112 @@ What changed, newest first. [FEATURES.md](FEATURES.md) has the whole plan.
 
 Nothing can be saved or exported yet.
 
+### Arrows and connectors
+
+Lines can have arrow heads. A line that ends on a box is attached to it and
+follows it when the box is moved or resized, round the other boxes and clear
+of the other lines. Lines that only cross no longer look joined.
+
+#### Added
+
+- Arrow heads: `>` puts one on the end of a line and `<` on its start, while
+  the line is being placed or on the selected lines afterwards. The same key
+  takes it off again. With nothing selected the keys take the line under the
+  cursor.
+- A head is drawn on the last cell of its line. Where the line ends on a
+  box that is the cell before the border, which stays whole: `──►│`.
+- Connectors: a line that ends on a box is attached to it, on the side it
+  meets. It makes no difference whether it was drawn to the edge of the box,
+  to the cell before it, or on into the box. The status line says which
+  boxes a new line is attached to.
+- A line across the inside of a box from edge to edge, such as a divider, is
+  attached to that box too.
+- Line ends are attached whenever a change leaves them on a box: when a box
+  is placed, moved, resized or pasted onto the end of a line as well as when
+  the line is drawn.
+- Moving or resizing a box takes the lines attached to it along. Each is
+  routed again with right-angle corners, as few as it takes, and where there
+  is room it goes a cell clear of a box before it runs along it. `Esc` puts
+  the lines back with the box.
+- A line keeps a route it was given by hand for as long as that route is as
+  good as any, and a box that is taken away and brought back in one move has
+  its lines exactly as they were.
+- A connector stays on the side of its box that it was drawn to while that
+  side faces the other end of the line. When its box goes past the box at
+  the other end, both ends go to the sides that face each other now,
+  between the corners, and where the two sides are level the line is
+  straight. An end that finds another line on its cell takes the next one.
+  A line with a free end turns to face that end, and a line that was drawn
+  to the far side of a box is left there.
+- Resizing a box leaves a line on the cell it is on while that cell is still
+  on the side, so a straight connector stays straight while a box grows.
+- A line with one end on a box and the other free keeps the free end where
+  it is, and its arrow pointing the way it did where one more corner allows.
+- Connectors go round the boxes in their way. A route counts as better with
+  nothing behind a box before it counts for having few corners, so a line
+  takes the corners it needs to stay in sight. The way round a box is a
+  short one: a line leaves its course just before the box and is back on it
+  just after.
+- A line that boxes leave no way round passes behind one of them, by the
+  way that hides the fewest cells. It stays attached and the move is not
+  stopped; the status line says `No way round: a line passes behind a box`.
+- A box moved or resized onto a line that it has nothing to do with pushes
+  the line aside, and the line is back on its own route if the box moves on
+  in the same move. So is a line taken across a box along with its two
+  boxes. A new box drawn on a line is gone round as well.
+- A box inside a container is joined to one outside across the container's
+  border; the other boxes in the container are gone round.
+- A line between two boxes that are pushed together until they touch or
+  overlap stays between them, out of sight, and is as it was when they are
+  apart again. No arrow head is drawn on the border of a box that hides its
+  line.
+- Connectors keep apart from each other. They may cross, but one does not
+  run along another, none turns in the cell where another meets its box and
+  has its arrow head, and none crosses another in the cell right behind
+  that head, which would leave the head cut off from its line. Lines that
+  were drawn to share cells, like two that leave a box together, may go on
+  sharing them.
+- A connector does not pass through the cell where another line has a free
+  end, which would make the two look joined.
+- A line comes to its arrow head straight: it turns in the head's own cell
+  only where there is no second cell to turn in.
+- A junction stays where it is. A connector that another line ends on
+  still passes through that cell when it is routed again: only the parts
+  between its boxes and the junctions nearest to them change. It leaves a
+  junction behind if a box comes to lie on it, if it could only come back
+  to it over itself, or if keeping it would take it behind a box.
+- `r` on a line slides an attached end along its side. Moved off the side,
+  the end comes off the box; put on a box, or one cell short of one, it is
+  attached again when the change is finished.
+- Shapes copied or duplicated together are attached to each other like the
+  originals. Deleting a box leaves its lines where they are, with free ends.
+
+#### Changed
+
+- Where two lines only cross, the one going down is drawn unbroken and the
+  one going across has a gap: `──│──` where there used to be `──┼──`. A `┼`
+  between lines is now always a junction: two lines that end on a third
+  from either side, a line that ends where others cross, two lines that
+  turn in one cell. Tees are as they were. A line across the border of a
+  box still shows `┼` on the border.
+- The cell where lines cross is highlighted with the line going down, which
+  is the one that shows there, and `s` picks that line first.
+- A line that ends inside a box now ends on the border where it goes in. It
+  looked like that before, since the rest was hidden; an arrow head on such
+  an end shows where it used to be hidden with the rest.
+- Lines with ends on boxes that are moved or resized no longer stay behind.
+  A line selected along with a box now stays attached to the box at its
+  other end, where it used to be carried off whole.
+- Resizing several boxes moves the ends of the lines attached to them, where
+  lines used to be left as they were.
+- Moving a line by itself takes it off its boxes; it is attached again where
+  it is put down, if that is on a box.
+- A line end left one cell short of a box by a move, a resize or a paste is
+  now brought onto the box, as it already was when a line or box was placed.
+- Placing a line that is attached to a box says so in the status line.
+- A box with a line on one side stops one cell short of the canvas edge on
+  that side, since the line needs the cell.
+
 ### Selecting, changing and styling shapes; editing labels
 
 What is drawn can now be selected, moved, resized, deleted, copied and given
@@ -116,7 +222,7 @@ A canvas to draw on.
 
 ### Known limits
 
-As things stand after both of the above.
+As things stand after all of the above.
 
 - An inner box placed in a container's title row has its top edge overwritten
   by the title; leave that row free.
@@ -133,8 +239,36 @@ As things stand after both of the above.
   container shows the `…` but the status line does not say so until the
   container is selected or edited.
 - No undo yet, so a delete is final.
-- Lines are not attached to boxes: a line stays where it is when the box it
-  touches is moved or resized, and its ends are not snapped again.
+- A connector changes sides only when its side stops facing the other end
+  altogether. While the other box is still beyond that side, however far
+  up or down, it stays, and the line may take two corners where another
+  side would take one. To put an end on a side of your choosing, take it
+  off with `r` and put it there.
+- With one row or column between two boxes and ends that are not level, an
+  arrow head sits on the corner of its line: there is no other cell.
+- A box that is pasted or duplicated onto a line does not push the line
+  aside until it is moved. A line drawn by hand through a box stays as it
+  was drawn until that box or one of its own is moved or resized.
+- Lines keep apart only as far as corners allow: two lines whose only way
+  is the same row of cells share it. The lines of one move are routed in the
+  order they were drawn, so the first has the pick of the ways.
+- A line that ends on another is not attached to it. If the other line is
+  moved as a whole, by itself or along with both its boxes, or has to leave
+  the junction, the end stays where it is.
+- It is always the line going across that has the gap where two lines
+  cross, also where an arrow head or a corner of that line is right beside
+  the crossing and there was no room to cross further on.
+- A line across the border of a box, such as one out of a container, shows
+  `┼` on the border, like a junction.
+- A drawing with some sixty boxes and a dozen lines on the box being moved
+  takes about 40 ms a key; many more than that is slow.
+- Nothing on the canvas shows whether a line end is attached; the status
+  line says so when the line is placed or changed.
+- An end that runs along the border of a box instead of meeting it is not
+  attached, and neither is an end more than one cell short of a box.
+- With one cell between two boxes only one arrow head has room, the one at
+  the line's end, and with no cell between them none.
+- A new line has no arrow heads until they are asked for.
 - Only boxes have a style. Lines are always single, and a new box is single
   until it is given another style.
 - Some joins between styles have no character of their own and are drawn in
@@ -142,4 +276,4 @@ As things stand after both of the above.
   row double, and dashed boxes have solid corners.
 - A mark on a selected box covers a line's join if the line meets the box in
   the middle of a side.
-- No arrows, files or export yet.
+- No files or export yet.

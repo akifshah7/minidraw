@@ -76,9 +76,95 @@ func TestRasterJoinsLines(t *testing.T) {
 		}, `
    │
    │
+───│───
+   │
+   │
+`},
+		{"lines ending on a line from both sides", 7, 5, func(d *Document) {
+			mustLine(t, d, Point{0, 2}, Point{6, 2})
+			mustLine(t, d, Point{3, 0}, Point{3, 2})
+			mustLine(t, d, Point{3, 4}, Point{3, 2})
+		}, `
+   │
+   │
 ───┼───
    │
    │
+`},
+		{"a line ending where two others cross", 7, 5, func(d *Document) {
+			mustLine(t, d, Point{0, 2}, Point{6, 2})
+			mustLine(t, d, Point{3, 0}, Point{3, 4})
+			mustLine(t, d, Point{3, 2}, Point{6, 2})
+		}, `
+   │
+   │
+───┼───
+   │
+   │
+`},
+		{"two lines that turn in one cell", 7, 5, func(d *Document) {
+			mustLine(t, d, Point{0, 2}, Point{3, 2}, Point{3, 0})
+			mustLine(t, d, Point{6, 2}, Point{3, 2}, Point{3, 4})
+		}, `
+   │
+   │
+───┼───
+   │
+   │
+`},
+		{"a line that turns onto another", 7, 5, func(d *Document) {
+			mustLine(t, d, Point{0, 2}, Point{6, 2})
+			mustLine(t, d, Point{3, 0}, Point{3, 2}, Point{6, 2})
+		}, `
+   │
+   │
+───┴───
+
+
+`},
+		{"a line that crosses itself", 7, 5, func(d *Document) {
+			mustLine(t, d, Point{0, 2}, Point{6, 2}, Point{6, 4}, Point{3, 4}, Point{3, 0})
+		}, `
+   │
+   │
+───│──┐
+   │  │
+   └──┘
+`},
+		{"a junction next to a crossing", 9, 5, func(d *Document) {
+			mustLine(t, d, Point{0, 2}, Point{8, 2})
+			mustLine(t, d, Point{3, 0}, Point{3, 4})
+			mustLine(t, d, Point{4, 2}, Point{4, 4})
+			mustLine(t, d, Point{5, 0}, Point{5, 2})
+			mustLine(t, d, Point{6, 0}, Point{6, 4})
+		}, `
+   │ ││
+   │ ││
+───│┬┴│──
+   ││ │
+   ││ │
+`},
+		{"lines crossing where a third runs along", 7, 5, func(d *Document) {
+			mustLine(t, d, Point{0, 2}, Point{6, 2})
+			mustLine(t, d, Point{1, 2}, Point{5, 2})
+			mustLine(t, d, Point{3, 0}, Point{3, 4})
+		}, `
+   │
+   │
+───│───
+   │
+   │
+`},
+		{"a line across the border of a container", 9, 5, func(d *Document) {
+			mustBox(t, d, 0, 0, 7, 5, "")
+			mustBox(t, d, 2, 1, 3, 3, "")
+			mustLine(t, d, Point{4, 2}, Point{8, 2})
+		}, `
+┌─────┐
+│ ┌─┐ │
+│ │ ├─┼──
+│ └─┘ │
+└─────┘
 `},
 		{"line ending on a line", 7, 5, func(d *Document) {
 			mustLine(t, d, Point{0, 2}, Point{6, 2})

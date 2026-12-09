@@ -306,11 +306,11 @@ func TestLinesJoinWhatTheyMeet(t *testing.T) {
 	s.play("<Left*10><Down*5>l<Right*10><Up*2>")         // up into that line's bend, not placed yet
 	s.wantCanvas(`
 ┌───┐  │   ┌───┐
-│ a ├──┼───┤ b │
+│ a ├──│───┤ b │
 └───┘  │   └┬──┘
        │    │
        │    │
-  ─────┼────┤
+  ─────│────┤
        │    │
   ──────────┘
 `)
@@ -318,11 +318,11 @@ func TestLinesJoinWhatTheyMeet(t *testing.T) {
 	s.play("<Esc>")
 	s.wantCanvas(`
 ┌───┐  │   ┌───┐
-│ a ├──┼───┤ b │
+│ a ├──│───┤ b │
 └───┘  │   └┬──┘
        │    │
        │    │
-  ─────┼────┘
+  ─────│────┘
        │
 `)
 }
@@ -728,16 +728,19 @@ func TestRandomKeys(t *testing.T) {
 		"<S-Up>", "<S-Down>", "<S-Left>", "<S-Right>", "<C-Right>", "<A-Down>",
 		"b", "b", "l", "l", "t", "t", "e", "q", "y", "n", "a", "z", "<Space>", "é", "漢",
 		"s", "s", "a", "v", "v", "m", "m", "r", "r", "d", "<Del>", "c", "x", "p", "p", "+",
-		"1", "2", "3", "4", "5",
+		"1", "2", "3", "4", "5", "<lt>", "<gt>", "<gt>",
 		"<Enter>", "<Enter>", "<Enter>", "<Esc>", "<Esc>", "<Esc>", "<BS>", "<Tab>", "<A-Enter>", "<C-j>", "<C-c>",
 		"<Home>", "<End>", "<C-a>", "<C-e>",
 		"<Resize 1x1>", "<Resize 3x2>", "<Resize 7x4>", "<Resize 20x8>", "<Resize 20x8>", "<Resize 33x13>",
 	}
 	rng := rand.New(rand.NewSource(11))
-	picked := 0
+	picked, attached, heads := 0, 0, 0
 	defer func() {
 		if picked == 0 {
 			t.Error("nothing was ever selected, so selecting was not tried")
+		}
+		if attached < 100 || heads < 100 {
+			t.Errorf("lines were seen attached %d times and with arrow heads %d times, so those were hardly tried", attached, heads)
 		}
 	}()
 	for round := 0; round < 60; round++ {
@@ -764,6 +767,15 @@ func TestRandomKeys(t *testing.T) {
 			if c := s.Editor.Cursor(); !doc.Bounds().Contains(c) {
 				t.Fatalf("round %d: cursor %v left the canvas\nscript: %s", round, c, script.String())
 			}
+			// Attached lines are on their boxes at every step, also half
+			// way through a move or a resize.
+			for _, sh := range doc.Shapes() {
+				if l, ok := sh.(*diagram.Line); ok {
+					if why := misattached(doc, l); why != "" {
+						t.Fatalf("round %d: line %v %s\nscript: %s", round, l.Points, why, script.String())
+					}
+				}
+			}
 			if s.Editor.Mode() != editor.Normal {
 				continue // a text being retyped may be empty for the moment
 			}
@@ -773,6 +785,16 @@ func TestRandomKeys(t *testing.T) {
 				}
 				if why := malformed(sh); why != "" {
 					t.Fatalf("round %d: shape %#v %s\nscript: %s", round, sh, why, script.String())
+				}
+				if l, ok := sh.(*diagram.Line); ok {
+					for _, end := range l.Ends {
+						if end.Attach.Box != 0 {
+							attached++
+						}
+						if end.Arrow {
+							heads++
+						}
+					}
 				}
 			}
 			for _, sh := range s.Editor.Selected() {
@@ -802,6 +824,44 @@ func malformed(sh diagram.Shape) string {
 			if a == b || (a.X != b.X && a.Y != b.Y) {
 				return "has a part that is not straight or has no length"
 			}
+		}
+	}
+	return ""
+}
+
+// misattached says what is wrong with the attachments of a line, or "" if
+// they are fine: an attached end is on the border of its box, in the place
+// the attachment gives, and the line leaves the border straight.
+func misattached(doc *diagram.Document, l *diagram.Line) string {
+	n := len(l.Points)
+	for e, end := range l.Ends {
+		if end.Attach.Box == 0 {
+			continue
+		}
+		at, next := l.Points[0], l.Points[1]
+		if e == 1 {
+			at, next = l.Points[n-1], l.Points[n-2]
+		}
+		b := doc.Box(end.Attach.Box)
+		if b == nil {
+			return fmt.Sprintf("is attached to box %d, which is not in the drawing", end.Attach.Box)
+		}
+		if !b.OnEdge(at) || end.Attach.Cell(b) != at {
+			return fmt.Sprintf("is attached to box %+v at %v but ends on %v", b.Rect, end.Attach.Cell(b), at)
+		}
+		var leaves diagram.Dir
+		switch {
+		case next.X > at.X:
+			leaves = diagram.East
+		case next.X < at.X:
+			leaves = diagram.West
+		case next.Y > at.Y:
+			leaves = diagram.South
+		default:
+			leaves = diagram.North
+		}
+		if leaves != end.Attach.Out() {
+			return fmt.Sprintf("leaves box %+v the wrong way at %v", b.Rect, at)
 		}
 	}
 	return ""
@@ -1399,8 +1459,10 @@ func TestStatusLineCutsDownSensibly(t *testing.T) {
 			" BOX",
 			" BOX",
 		}},
-		{"placing a line", box + "l<Right*3>", []int{80, 54, 38, 25, 12, 5}, []string{
-			" LINE  26,7 │ Enter place  Esc cancel  Tab other bend  arrows move the end",
+		{"placing a line", box + "l<Right*3>", []int{91, 90, 70, 54, 38, 25, 12, 5}, []string{
+			" LINE  26,7 │ Enter place  Esc cancel  Tab other bend  > < arrow heads  arrows move the end",
+			" LINE  26,7 │ Enter place  Esc cancel  Tab other bend  > < arrow heads",
+			" LINE  26,7 │ Enter place  Esc cancel  Tab other bend  > < arrow heads",
 			" LINE  26,7 │ Enter place  Esc cancel  Tab other bend",
 			" LINE  26,7 │ Enter place  Esc cancel",
 			" LINE  26,7 │ Enter  Esc",

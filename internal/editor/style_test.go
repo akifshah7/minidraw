@@ -158,16 +158,18 @@ func TestStyleIsKeptByTheBox(t *testing.T) {
 		t.Errorf("cut and pasted: %+v, want it rounded", cut)
 	}
 	s.play("<Esc>")
+	// The line from the api box is still on the first db box, which was
+	// moved to below it: on the sides of the two that face each other.
 	s.wantCanvas(`
 
   ┌─────────┐
   │         │
-  │   api   ├────────
+  │   api   │
   │         │
-  └─────────┘
-                                                 ╭────────────╮
+  └────┬────┘
+       │                                         ╭────────────╮
     notes                                        │            │
-  ╔════════════╗                                 │     db     │
+  ╔════╧═══════╗                                 │     db     │
   ║ ┌┄┄┄┄┄┄┄┄┄┄╨┄┐                               │            │
   ║ ┆            ┆                               │            │
   ║ ┆     db     ┆                               ╰────────────╯

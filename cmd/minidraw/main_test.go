@@ -52,7 +52,7 @@ func runProgram(t *testing.T, args ...string) (stdout, stderr string, code int) 
 
 func TestPlayPrintsTheScreen(t *testing.T) {
 	stdout, stderr, code := runProgram(t, "-size", "30x6", "-play", "b<Right*5><Down*2><Enter>hi<Esc>l<S-Right><Enter>")
-	want := "┌────┐\n│ hi │\n└────┴────────\n\n\n NORMAL  13,2 │ q quit\n"
+	want := "┌────┐\n│ hi │\n└────┴────────\n\n\n NORMAL │ Attached to box \"hi\"\n"
 	if stdout != want || stderr != "" || code != 0 {
 		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)
 	}

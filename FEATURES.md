@@ -28,6 +28,7 @@ are covered by tests.
 - [x] Line: `l`, move, `Enter` or `l`; straight across or down
 - [x] Bent line with one corner when the end is off to the side; `Tab` picks which way it bends
 - [x] Corners, tees and crosses wherever lines and box edges share a cell
+- [x] Lines that only cross are not joined: the one going down is unbroken and the one going across has a gap (`──│──`); `┼` is kept for real junctions, where a line ends or turns
 - [x] Boxes are opaque: a line passing through one is hidden inside it and joins its edges, and a later box covers an earlier one
 - [x] Lines that stay inside a box (dividers, lines inside a container) and boxes inside a box still show
 - [x] Snapping: a line end one cell short of a box edge moves onto it and joins with `├ ┤ ┬ ┴`, when the line is placed and when a box is placed next to it
@@ -74,15 +75,32 @@ are covered by tests.
 - [ ] Bring to front, send to back
 - [ ] Lines with more than one corner, drawn point by point
 - [ ] Keep the title row clear: a box placed in a container's title row is moved down a row or refused, so the title never overwrites an edge
-- [ ] Snap again when a box is moved or resized next to a line end
+- [x] Snap again when a box is moved or resized next to a line end: when the move or resize is finished
 
 ## 5. Arrows and connectors
 
-- [ ] Arrowheads on either end of a line
-- [ ] Connector: a line whose ends are attached to boxes
-- [ ] Connectors stay attached and re-route when a box is moved or resized
-- [ ] Choice of the side and position where a connector meets a box
-- [ ] Routing around boxes in the way
+- [x] Arrowheads on either end of a line or on both: `>` for the end and `<` for the start, while the line is placed or on the selected lines afterwards
+- [x] A head sits on the last cell of a free end, and on the cell before the border where the line ends on a box, which leaves the border whole
+- [x] Connector: a line whose ends are attached to boxes. An end is attached to the box whose side it meets, from outside or, like a divider, from inside
+- [x] A line drawn into a box, or begun inside one, is attached where it crosses the border
+- [x] Line ends are attached whenever a change leaves them on a box: a line or box placed, a move or resize finished, shapes pasted
+- [x] Connectors stay attached and re-route when a box is moved or resized, with right-angle corners and as few of them as will do
+- [x] A connector keeps its own route while that is as good as any, and a box moved away and back in one go leaves it as it was; `Esc` puts connectors back with their boxes
+- [x] Resizing a box leaves a connector on the cell it is on while that is still on the side; a divider stays a divider
+- [x] An attached end slides along its side (`r` on the line); moved off the side it comes off the box, and put on a box it is attached again
+- [x] Shapes copied together are attached to each other like the originals; deleting a box leaves its lines where they are, with free ends
+- [ ] Choice of the side and position where a connector meets a box (now: an end slides along its side with `r`; to change sides it is taken off the box and put on the other side)
+- [x] A connector changes sides by itself when its box goes past the box at its other end: it is on the sides that face each other, never on a corner, and straight where the boxes are level
+- [x] An arrow head has the line coming straight to it, not round a corner in its own cell, wherever there is a second cell to turn in
+- [x] Connectors go round the boxes in their way and pass behind one only where there is no way round, which the status line says
+- [x] A box moved, resized or drawn onto a connector between two others pushes it aside, for as long as it is there
+- [x] Connectors keep apart: one may cross another but does not run along it or turn where its arrow head is; lines drawn to share cells may go on sharing them
+- [x] A connector between two boxes that touch or overlap stays between them, out of sight, and does not go all the way round
+- [x] A connector does not cross another right behind its arrow head, or pass through the cell where another line has a free end
+- [x] A junction stays: a connector that another line ends on still passes through that cell when it is routed again
+- [ ] A line end attached to a line, so that it follows when that line moves as a whole or has to leave the junction (now: the end stays where it is, like any free end)
+- [ ] A line that crosses the border of a box, as one from a box in a container to a box outside does, drawn as crossing it (now: `┼` on the border, like a junction)
+- [ ] A box pasted or duplicated onto a connector pushes it aside (now: only once it is moved)
 - [ ] Label on a line or connector
 
 ## 6. Files

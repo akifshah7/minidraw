@@ -1,0 +1,634 @@
+package diagram
+
+import "slices"
+
+// Drag is a change to the place or size of shapes that is made in steps and
+// can be taken back: the editor's move and resize. The lines attached to
+// the boxes that change follow them at every step.
+//
+// A line that follows is routed from the route it had when the drag began,
+// not from the one the last step left it with. Where the boxes end up is
+// therefore all that matters, not how they got there: a box taken away and
+// brought back has its lines exactly as they were.
+type Drag struct {
+	d       *Document
+	shapes  []Shape
+	restore func()
+	// lines are the lines that had an end attached to a box at the start,
+	// which are the ones a change to a box can change.
+	lines []*Line
+	// routes holds the route every one of them had then.
+	routes map[*Line][]Point
+	// held says where their attached ends were.
+	held map[*Line][2]heldEnd
+	// together holds the lines that each of them ran along then, for two
+	// cells or more: lines drawn to branch from each other, which may go
+	// on sharing cells. From any other line a line is kept apart.
+	together map[*Line]map[*Line]bool
+	// dx and dy are how far Move has taken the shapes so far.
+	dx, dy int
+	// Behind is how many of the lines that the last step taken has routed
+	// pass behind a box: lines that have no way round.
+	Behind int
+	// behindNow counts them for the step being tried.
+	behindNow int
+	// Squeezed is set by a step that was cut short because a line attached
+	// to a box had no cell left to leave it through, at the canvas edge.
+	Squeezed bool
+}
+
+// heldEnd is where an attached end of a line was when a drag began: how it
+// was attached, its cell, which corner of its side that was, if it was one
+// (-1 the first, 1 the last), and whether its side faced the other end of
+// the line.
+type heldEnd struct {
+	attach Attach
+	cell   Point
+	corner int
+	faced  bool
+}
+
+// Drag starts a change to the given shapes, which are shapes of the
+// document.
+func (d *Document) Drag(shapes []Shape) *Drag {
+	g := &Drag{d: d, shapes: shapes, routes: map[*Line][]Point{}, held: map[*Line][2]heldEnd{}, together: map[*Line]map[*Line]bool{}}
+	touched := append([]Shape(nil), shapes...)
+	for _, s := range d.shapes {
+		l, ok := s.(*Line)
+		if !ok || (d.Box(l.Ends[0].Attach.Box) == nil && d.Box(l.Ends[1].Attach.Box) == nil) {
+			continue
+		}
+		g.lines = append(g.lines, l)
+		g.routes[l] = append([]Point(nil), l.Points...)
+		g.together[l] = map[*Line]bool{}
+		for _, s := range d.shapes {
+			if m, ok := s.(*Line); ok && m != l && runTogether(l.Points, m.Points) {
+				g.together[l][m] = true
+			}
+		}
+		var held [2]heldEnd
+		for e, end := range l.Ends {
+			if b := d.Box(end.Attach.Box); b != nil {
+				held[e].attach = end.Attach
+				held[e].cell = end.Attach.Cell(b)
+				held[e].faced = faces(end.Attach.Side, b.Rect, d.toward(l, e, l.Points))
+				switch end.Attach.Offset {
+				case 0:
+					held[e].corner = -1
+				case end.Attach.length(b) - 1:
+					held[e].corner = 1
+				}
+			}
+		}
+		g.held[l] = held
+		touched = append(touched, l)
+	}
+	g.restore = Remember(touched)
+	return g
+}
+
+// Cancel puts the shapes, and the lines that followed them, back the way
+// they were when the drag began.
+func (g *Drag) Cancel() { g.restore() }
+
+// Move moves the shapes together by dx columns and dy rows, or as far that
+// way as they can all go, and returns how far they went. No shape leaves
+// the canvas, and they keep their places relative to each other.
+//
+// Lines attached to boxes that move:
+//
+//   - A line with an end on a box that moves and the other on a box that
+//     does not stays attached to both and is routed again, whether or not
+//     it is one of the shapes.
+//   - So is a line with one end on a box that moves and the other free; the
+//     free end stays where it is. If the line is one of the shapes, it goes
+//     along whole instead.
+//   - A line with both ends on boxes that move goes along as it is.
+//   - A line that is one of the shapes, with no end on a box that moves,
+//     is moved on its own: it comes off the boxes it is attached to.
+//
+// A line that is routed again has its ends turned to the sides of their
+// boxes that face each other, where a box has gone past the other (see
+// face).
+//
+// Any other line with an end on a box stays as it is unless a box that
+// moves lies on it; then it goes round that box for as long as the box is
+// in its way. The same holds for a line that goes along as it is and is
+// taken across a box that does not move.
+func (g *Drag) Move(dx, dy int) (int, int) {
+	g.Squeezed = false
+	moving, picked := map[ID]bool{}, map[*Line]bool{}
+	var rigid []Shape
+	for _, s := range g.shapes {
+		switch s := s.(type) {
+		case *Box:
+			moving[s.id] = true
+			rigid = append(rigid, s)
+		case *Line:
+			picked[s] = true
+		default:
+			rigid = append(rigid, s)
+		}
+	}
+	// The lines that are routed again, the ones that come off their boxes,
+	// the ones that go along as they are and the ones that stay.
+	var follow, loose, along, still []*Line
+	for _, s := range g.d.shapes {
+		l, ok := s.(*Line)
+		if !ok {
+			continue
+		}
+		moves, stays, free := 0, 0, 0
+		for _, end := range l.Ends {
+			switch {
+			case g.d.Box(end.Attach.Box) == nil:
+				free++
+			case moving[end.Attach.Box]:
+				moves++
+			default:
+				stays++
+			}
+		}
+		_, known := g.routes[l]
+		switch {
+		case moves == 0 && !picked[l]:
+			if stays > 0 && known {
+				still = append(still, l)
+			}
+		case moves == 0:
+			rigid = append(rigid, l)
+			if stays > 0 {
+				loose = append(loose, l)
+			}
+		case stays > 0, free > 0 && !picked[l]:
+			follow = append(follow, l)
+		default:
+			rigid = append(rigid, l)
+			if known {
+				along = append(along, l)
+			}
+		}
+	}
+
+	// How far the shapes can go is a matter of where they are, not of the
+	// way round a box that a line among them is taking just now.
+	detours := Remember(shapesOf(along))
+	g.plain(along, g.dx, g.dy)
+	dx, dy = g.d.within(rigid, dx, dy)
+	detours()
+
+	changed := shapesOf(slices.Concat(follow, along, still, loose))
+	for n := max(abs(dx), abs(dy)); n > 0; n-- {
+		sx, sy := min(max(dx, -n), n), min(max(dy, -n), n)
+		back := Remember(changed)
+		g.behindNow = 0
+		shift(rigid, sx, sy)
+		// The lines that come off their boxes do so before the others are
+		// routed, which keep apart from where a line leaves its box.
+		for _, l := range loose {
+			for e := range l.Ends {
+				if !moving[l.Ends[e].Attach.Box] {
+					l.Ends[e].Attach = Attach{}
+				}
+			}
+		}
+		g.plain(along, g.dx+sx, g.dy+sy)
+		g.plain(still, 0, 0)
+		g.reset(follow)
+		g.face(follow)
+		stays := func(b *Box) bool { return !moving[b.id] }
+		moves := func(b *Box) bool { return moving[b.id] }
+		if g.follow(follow) && g.detour(along, stays) && g.detour(still, moves) {
+			g.dx, g.dy, g.Behind = g.dx+sx, g.dy+sy, g.behindNow
+			return sx, sy
+		}
+		shift(rigid, -sx, -sy)
+		back()
+		g.Squeezed = true
+	}
+	return 0, 0
+}
+
+// Resize moves the given corner of every one of the boxes, which are among
+// the shapes of the drag, by dx columns and dy rows, the opposite corner
+// staying where it is, and returns how far the corners went. The step is
+// cut down to what all of them can take: none becomes smaller than 2 by 2
+// or leaves the canvas, so boxes resized together change by the same
+// amount.
+//
+// Every line attached to one of the boxes follows. Its end stays on the
+// same side, unless that no longer faces the other end of the line (see
+// face), and on the cell it was on when the drag began for as long as
+// that cell is on the side between the corners; otherwise on the nearest
+// cell that is, so a corner coming closer pushes the end along in front of
+// it. A straight line into a box therefore stays straight while the box
+// grows around it. An end that was on a corner stays on that corner unless
+// the corner moves away from it. The line is routed again from where the
+// end is.
+//
+// Any other line with an end on a box stays as it is unless one of the
+// boxes lies on it; then it goes round that box.
+func (g *Drag) Resize(boxes []*Box, c Corner, dx, dy int) (int, int) {
+	g.Squeezed = false
+	if len(boxes) == 0 {
+		return 0, 0
+	}
+	changing := map[ID]bool{}
+	for _, b := range boxes {
+		changing[b.id] = true
+	}
+	var follow, still []*Line
+	for _, s := range g.d.shapes {
+		l, ok := s.(*Line)
+		if !ok {
+			continue
+		}
+		if _, known := g.routes[l]; changing[l.Ends[0].Attach.Box] || changing[l.Ends[1].Attach.Box] {
+			follow = append(follow, l)
+		} else if known {
+			still = append(still, l)
+		}
+	}
+
+	routed := shapesOf(slices.Concat(follow, still))
+	dx, dy = g.d.fitResize(boxes, c, dx, dy)
+	for n := max(abs(dx), abs(dy)); n > 0; n-- {
+		sx, sy := min(max(dx, -n), n), min(max(dy, -n), n)
+		back := Remember(routed)
+		g.behindNow = 0
+		resize(boxes, c, sx, sy)
+		g.reset(follow)
+		g.hold(follow, changing)
+		g.face(follow)
+		g.plain(still, 0, 0)
+		if g.follow(follow) && g.detour(still, func(b *Box) bool { return changing[b.id] }) {
+			g.Behind = g.behindNow
+			return sx, sy
+		}
+		resize(boxes, c, -sx, -sy)
+		back()
+		g.Squeezed = true
+	}
+	return 0, 0
+}
+
+// hold puts the ends of the lines that are attached to the boxes named in
+// changing where they belong on their sides now that the boxes have another
+// size: as near as can be to where they were when the drag began.
+func (g *Drag) hold(lines []*Line, changing map[ID]bool) {
+	for _, l := range lines {
+		for e := range l.Ends {
+			a := &l.Ends[e].Attach
+			b := g.d.Box(a.Box)
+			if b == nil || !changing[a.Box] {
+				continue
+			}
+			was, ok := g.held[l]
+			if !ok {
+				was[e] = heldEnd{cell: a.Cell(b)}
+			}
+			n, at := a.length(b), was[e].cell.Y-b.Rect.Y
+			if a.Side == North || a.Side == South {
+				at = was[e].cell.X - b.Rect.X
+			}
+			switch lo, hi := span(n, n/2); {
+			case at >= lo && at <= hi:
+				a.Offset = at
+			case was[e].corner < 0 && at <= 0:
+				a.Offset = 0
+			case was[e].corner > 0 && at >= n-1:
+				a.Offset = n - 1
+			default:
+				a.Offset = min(max(at, lo), hi)
+			}
+		}
+	}
+}
+
+// reset attaches the ends of the lines the way they were attached when the
+// drag began.
+func (g *Drag) reset(lines []*Line) {
+	for _, l := range lines {
+		for e := range l.Ends {
+			if was := g.held[l][e]; was.attach.Box != 0 {
+				l.Ends[e].Attach = was.attach
+			}
+		}
+	}
+}
+
+// face turns the ends of the lines to the sides of their boxes that face
+// the other end of the line, where the side an end is on no longer does: a
+// box that has gone past the box at the other end of a line has the line on
+// its other side.
+//
+// An end stays on its side for as long as that side faces the other end,
+// which is the box there, or the cell of an end that is free. If it never
+// did, the line was drawn to go round and is left to. Otherwise the end
+// goes to the side that does face the other end; of two that do, to the one
+// that has more room in front of it. On its new side it is level with the
+// other end where that is between the corners of the side, and in the
+// middle of the side otherwise, or as near to that as it can be without
+// taking a cell that another line is attached to.
+func (g *Drag) face(lines []*Line) {
+	type end struct {
+		l *Line
+		e int
+	}
+	var turned []end
+	waiting := map[end]bool{}
+	for _, l := range lines {
+		for e := range l.Ends {
+			a := &l.Ends[e].Attach
+			b := g.d.Box(a.Box)
+			if b == nil || a.Inside || a.Box == l.Ends[1-e].Attach.Box || !g.held[l][e].faced {
+				continue
+			}
+			to := g.d.toward(l, e, g.routes[l])
+			if faces(a.Side, b.Rect, to) {
+				continue
+			}
+			// Rows count double: a cell is about twice as tall as wide.
+			best, room := Dir(0), -1
+			for _, side := range []Dir{a.Side.opposite(), East, West, South, North} {
+				if !faces(side, b.Rect, to) {
+					continue
+				}
+				var free int
+				switch side {
+				case East:
+					free = to.X - b.Rect.Right()
+				case West:
+					free = b.Rect.X - to.Right()
+				case South:
+					free = 2 * (to.Y - b.Rect.Bottom())
+				case North:
+					free = 2 * (b.Rect.Y - to.Bottom())
+				}
+				if free > room {
+					best, room = side, free
+				}
+			}
+			if best == 0 {
+				continue // the boxes overlap: no side faces the other end
+			}
+			a.Side = best
+			a.Offset = a.length(b) / 2
+			turned = append(turned, end{l, e})
+			waiting[end{l, e}] = true
+		}
+	}
+	if len(turned) == 0 {
+		return
+	}
+
+	// The cells that lines are attached to, without the ends still to be
+	// given one, and which way along each side of a box the lines on it
+	// go on the whole: 1 for right or down, -1 for left or up. An end that
+	// finds its cell taken goes to the other side of it, where it does not
+	// have to cross the line that is there.
+	type side struct {
+		box ID
+		dir Dir
+	}
+	taken, lean := map[Point]bool{}, map[side]int{}
+	take := func(m *Line, e int) {
+		a := m.Ends[e].Attach
+		b := g.d.Box(a.Box)
+		at := a.Cell(b)
+		taken[at] = true
+		pts := m.Points
+		if was, ok := g.routes[m]; ok {
+			pts = was
+		}
+		to := g.d.toward(m, e, pts)
+		switch upright := a.Side == North || a.Side == South; {
+		case a.Inside:
+		case upright && to.X > at.X, !upright && to.Y > at.Y:
+			lean[side{a.Box, a.Side}]++
+		case upright && to.Right() < at.X, !upright && to.Bottom() < at.Y:
+			lean[side{a.Box, a.Side}]--
+		}
+	}
+	for _, s := range g.d.shapes {
+		if m, ok := s.(*Line); ok {
+			for e, at := range m.Ends {
+				if g.d.Box(at.Attach.Box) != nil && !waiting[end{m, e}] {
+					take(m, e)
+				}
+			}
+		}
+	}
+	for _, t := range turned {
+		if !waiting[t] {
+			continue // given a cell along with its other end
+		}
+		a := &t.l.Ends[t.e].Attach
+		b := g.d.Box(a.Box)
+		n := a.length(b)
+		lo, hi := span(n, n/2)
+		upright := a.Side == North || a.Side == South
+		base := b.Rect.Y
+		if upright {
+			base = b.Rect.X
+		}
+
+		// Both ends of a line that have turned to face each other go
+		// where the line between them is straight, if their sides have a
+		// row or column in common.
+		far := end{t.l, 1 - t.e}
+		fa := &far.l.Ends[far.e].Attach
+		if fb := g.d.Box(fa.Box); waiting[far] && fa.Side == a.Side.opposite() {
+			fn := fa.length(fb)
+			flo, fhi := span(fn, fn/2)
+			fbase := fb.Rect.Y
+			if upright {
+				fbase = fb.Rect.X
+			}
+			from, to := max(base+lo, fbase+flo), min(base+hi, fbase+fhi)
+			middle, placed := (from+to)/2, false
+			step := 1
+			if lean[side{a.Box, a.Side}]+lean[side{fa.Box, fa.Side}] > 0 {
+				step = -1
+			}
+		straight:
+			for away := 0; away <= to-from; away++ {
+				for _, at := range [2]int{middle + away*step, middle - away*step} {
+					a.Offset, fa.Offset = at-base, at-fbase
+					if at >= from && at <= to && !taken[a.Cell(b)] && !taken[fa.Cell(fb)] {
+						placed = true
+						break straight
+					}
+				}
+			}
+			if placed {
+				take(t.l, t.e)
+				take(far.l, far.e)
+				delete(waiting, t)
+				delete(waiting, far)
+				continue
+			}
+			a.Offset, fa.Offset = n/2, fn/2
+		}
+
+		// Where the other end is, along this side.
+		other := g.d.toward(t.l, t.e, g.routes[t.l])
+		if fb := g.d.Box(fa.Box); fb != nil {
+			p := fa.Cell(fb)
+			other = Rect{X: p.X, Y: p.Y, W: 1, H: 1}
+		}
+		level := other.Y - base
+		if upright {
+			level = other.X - base
+		}
+		first := min(max(n/2, lo), hi)
+		if level >= lo && level <= hi {
+			first = level
+		}
+		a.Offset = first
+		step := 1
+		if lean[side{a.Box, a.Side}] > 0 {
+			step = -1
+		}
+	search:
+		for away := 0; away < n; away++ {
+			for _, at := range [2]int{first + away*step, first - away*step} {
+				a.Offset = at
+				if at >= lo && at <= hi && !taken[a.Cell(b)] {
+					break search
+				}
+				a.Offset = first
+			}
+		}
+		take(t.l, t.e)
+		delete(waiting, t)
+	}
+}
+
+// toward returns what end e of l has in front of it at the far end of the
+// line: the box that the other end is attached to, or just the cell that
+// end is on if it is free, in which case it is where the route pts has it,
+// or attached from inside its box.
+func (d *Document) toward(l *Line, e int, pts []Point) Rect {
+	other := l.Ends[1-e].Attach
+	b := d.Box(other.Box)
+	if b != nil && !other.Inside {
+		return b.Rect
+	}
+	p := pts[0]
+	if e == 0 {
+		p = pts[len(pts)-1]
+	}
+	if b != nil {
+		p = other.Cell(b)
+	}
+	return Rect{X: p.X, Y: p.Y, W: 1, H: 1}
+}
+
+// faces reports whether the given side of box r faces the area to: all of
+// it lies beyond that side.
+func faces(side Dir, r, to Rect) bool {
+	switch side {
+	case East:
+		return to.X > r.Right()
+	case West:
+		return to.Right() < r.X
+	case South:
+		return to.Y > r.Bottom()
+	case North:
+		return to.Bottom() < r.Y
+	}
+	return false
+}
+
+// follow routes the lines again for where their boxes are now, one after
+// the other, each keeping apart from the ones before it. It reports false,
+// with some of the lines changed, if one of them has no route.
+func (g *Drag) follow(lines []*Line) bool {
+	// The ones still to come have no route to keep apart from yet. They
+	// are put where they were when the drag began, so that their free
+	// ends, which do count, are where they belong whatever the last step
+	// did.
+	waiting := map[*Line]bool{}
+	for _, l := range lines {
+		waiting[l] = true
+		if was, ok := g.routes[l]; ok {
+			l.Points = append([]Point(nil), was...)
+		}
+	}
+	for _, l := range lines {
+		hint, ok := g.routes[l]
+		if !ok {
+			hint = l.Points
+		}
+		delete(waiting, l)
+		pts, ok := g.d.rerouteVia(l, hint, g.apart(l, hint, waiting)...)
+		if !ok {
+			return false
+		}
+		g.put(l, pts)
+	}
+	return true
+}
+
+// apart returns what a route for l, which is on the route on so far,
+// should keep apart from (see Document.apart): the other lines, but for
+// the ones it ran along when the drag began. The ones that are waiting for a route themselves count only
+// for where they leave their boxes.
+func (g *Drag) apart(l *Line, on []Point, waiting map[*Line]bool) []keep {
+	return g.d.apart(l, on,
+		func(m *Line) bool { return g.together[l][m] },
+		func(m *Line) bool { return waiting[m] })
+}
+
+// put gives l the route it has been found, and counts it if that route
+// passes behind a box.
+func (g *Drag) put(l *Line, route []Point) {
+	l.Points = route
+	if g.d.behind(l, route) > 0 {
+		g.behindNow++
+	}
+}
+
+// plain puts each of the lines on the route it had when the drag began,
+// taken along by dx columns and dy rows.
+func (g *Drag) plain(lines []*Line, dx, dy int) {
+	for _, l := range lines {
+		pts := append([]Point(nil), g.routes[l]...)
+		for i := range pts {
+			pts[i].X, pts[i].Y = pts[i].X+dx, pts[i].Y+dy
+		}
+		l.Points = pts
+	}
+}
+
+// detour routes again each of the lines that passes behind one of the
+// boxes that across returns true for, so that it goes round. They are the
+// boxes that the drag takes across the line, or the line across them; what
+// a line was drawn behind and stays behind is left alone. It reports
+// false, with some of the lines changed, if one of them has no route.
+func (g *Drag) detour(lines []*Line, across func(*Box) bool) bool {
+	for _, l := range lines {
+		hit := false
+		for _, x := range g.d.course(l, l.Points).walls {
+			hit = hit || (across(x) && cellsBehind(l.Points, x.Rect) > 0)
+		}
+		if !hit {
+			continue
+		}
+		pts, ok := g.d.rerouteVia(l, l.Points, g.apart(l, l.Points, nil)...)
+		if !ok {
+			return false
+		}
+		g.put(l, pts)
+	}
+	return true
+}
+
+func shapesOf(lines []*Line) []Shape {
+	out := make([]Shape, len(lines))
+	for i, l := range lines {
+		out[i] = l
+	}
+	return out
+}

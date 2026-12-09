@@ -31,6 +31,10 @@ type Box struct {
 	Label string
 	// Style is how the border is drawn.
 	Style Style
+	// origin is the ID of the box this one is a copy of, while the copy is
+	// in no document. Lines copied along with it name that box as the one
+	// they are attached to.
+	origin ID
 }
 
 func (b *Box) ID() ID                { return b.id }
@@ -87,6 +91,10 @@ func (b *Box) paintLabel(r *Raster, tag Tag, titleRows int) {
 type Line struct {
 	id     ID
 	Points []Point
+	// Ends is what the two ends carry, an arrow head and an attachment to a
+	// box: Ends[0] is the end at the first point, Ends[1] the one at the
+	// last.
+	Ends [2]End
 }
 
 func (l *Line) ID() ID { return l.id }
@@ -113,9 +121,52 @@ func (l *Line) Contains(p Point) bool {
 	return false
 }
 
+// paint draws the line and its arrow heads. A head takes the place of the
+// last cell of the line. Where the line ends on the border of a box, meeting
+// it straight on, that is the cell before the border: the line is drawn up
+// to there and the border is left whole, so the head points at the box.
 func (l *Line) paint(r *Raster, tag Tag) {
-	for i := 1; i < len(l.Points); i++ {
-		r.stroke(l.Points[i-1], l.Points[i], tag)
+	n := len(l.Points)
+	if n < 2 {
+		return
+	}
+	pts := append([]Point(nil), l.Points...)
+	type head struct {
+		at  Point
+		dir Dir
+	}
+	var heads []head
+	for e, i := range [2]int{0, n - 1} {
+		if !l.Ends[e].Arrow {
+			continue
+		}
+		at, next := l.end(e)
+		other, _ := l.end(1 - e)
+		before := at.to(dirOf(at, next))
+		h := head{at, dirOf(before, at)}
+		if r.joined(at, before) {
+			if before == other && r.joined(other, at) {
+				continue // two boxes side by side: no cell to put it in
+			}
+			h.at, pts[i] = before, before
+		}
+		heads = append(heads, h)
+	}
+	// Two parts in a row count as one, so that the cell between them is
+	// one the line passes through.
+	pts, _ = tidyPoints(pts, 0)
+	r.line = true
+	for i := 1; i < len(pts); i++ {
+		r.stroke(pts[i-1], pts[i], tag)
+	}
+	r.line = false
+	for _, h := range heads {
+		// A head does not take the place of the border of a box that hides
+		// its line, as it would between two boxes that touch.
+		if c := r.cell(h.at); c != nil && !r.labelHidden(h.at) {
+			c.Head = h.dir
+			c.Tag = max(c.Tag, tag)
+		}
 	}
 }
 

@@ -134,6 +134,9 @@ var arcs = [16]rune{
 
 // glyph is the character for the lines in the cell.
 func (c Cell) glyph() rune {
+	if c.Crossing() {
+		return '│'
+	}
 	m := c.Mask
 	heavy := c.Heavy & m
 	if double := c.Double & m &^ heavy; double != 0 {

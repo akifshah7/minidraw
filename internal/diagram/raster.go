@@ -28,30 +28,62 @@ type Cell struct {
 	Dashed, Solid, Double, Heavy Dir
 	// Round is set on the corners of a rounded box.
 	Round bool
+	// Head is the direction an arrow head in the cell points in, or 0.
+	Head Dir
 	// Ch is the character written here by a text or label, or 0.
 	Ch rune
-	// Tag is the highest tag among the shapes that touched the cell.
+	// Tag is the highest tag among the shapes that touched the cell and
+	// show in it.
 	Tag Tag
+	// through holds the directions in which lines pass straight through
+	// the cell, and joint the directions of everything else in it: the
+	// edges of boxes, and lines that end or turn here.
+	through, joint Dir
+	// acrossTag is the highest tag among the lines that pass through the
+	// cell along its row, which is not part of Tag until it is known that
+	// they show here (see Raster.At).
+	acrossTag Tag
 }
 
-// Rune is the character to show: text wins over lines, and lines that meet
-// are joined by the matching corner, tee or cross.
+// Crossing reports whether the lines in the cell only cross: one passes
+// through it along the row, one along the column, and nothing ends, turns
+// or has an edge here. Such lines are not joined, and the cell shows the
+// one going down unbroken, which leaves a gap in the one going across.
+func (c Cell) Crossing() bool {
+	return c.through == North|East|South|West && c.joint == 0
+}
+
+// Rune is the character to show: text wins over lines, an arrow head over
+// the line it is on, and lines that meet are joined by the matching corner,
+// tee or cross. Lines that only cross are not joined (see Crossing).
 func (c Cell) Rune() rune {
-	if c.Ch != 0 {
+	switch {
+	case c.Ch != 0:
 		return c.Ch
+	case c.Head != 0:
+		return arrowHeads[c.Head]
 	}
 	return c.glyph()
 }
+
+// arrowHeads are the characters for an arrow head pointing each way. They
+// are the pointers and triangles that terminals draw one cell wide and
+// never as emoji.
+var arrowHeads = [16]rune{North: '▲', East: '►', South: '▼', West: '◄'}
 
 // Raster is a window onto the canvas that shapes are drawn into. Anything
 // outside the window is clipped.
 type Raster struct {
 	area  Rect
 	cells []Cell
+	// boxes are the boxes among the shapes being drawn, bottom first.
+	boxes []*Box
 	// covering lists the boxes that hide the shape now being drawn.
 	covering []*Box
 	// style is how the strokes of the shape now being drawn look.
 	style Style
+	// line is set while the shape being drawn is a line.
+	line bool
 	// scrolled is a box whose label is shown from row scrollTop on.
 	scrolled  *Box
 	scrollTop int
@@ -85,6 +117,7 @@ func (r *Raster) Draw(shapes []Shape, mark func(Shape) Tag) {
 			boxes = append(boxes, b)
 		}
 	}
+	r.boxes = boxes
 	tagOf := func(s Shape) Tag {
 		if mark == nil {
 			return 0
@@ -148,10 +181,17 @@ func (r *Raster) Mark(p Point, ch rune, tag Tag) {
 // At returns the cell at canvas position p, or an empty cell outside the
 // raster's area.
 func (r *Raster) At(p Point) Cell {
-	if c := r.cell(p); c != nil {
-		return *c
+	c := r.cell(p)
+	if c == nil {
+		return Cell{}
 	}
-	return Cell{}
+	out := *c
+	if !out.Crossing() {
+		// A line across the cell shows in it unless it is the one with
+		// the gap.
+		out.Tag = max(out.Tag, out.acrossTag)
+	}
+	return out
 }
 
 // Text returns the raster as lines of characters, one per row, with trailing
@@ -174,6 +214,17 @@ func (r *Raster) cell(p Point) *Cell {
 		return nil
 	}
 	return &r.cells[(p.Y-r.area.Y)*r.area.W+(p.X-r.area.X)]
+}
+
+// joined reports whether a line that ends on the cell end, coming from the
+// cell before next to it, meets the border of a box there straight on.
+func (r *Raster) joined(end, before Point) bool {
+	for _, b := range r.boxes {
+		if _, _, ok := touch(b, end, before); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // hidden reports whether a line or box edge of the shape now being drawn is
@@ -207,6 +258,9 @@ func (r *Raster) labelHidden(p Point) bool {
 // Where the segment is hidden it draws nothing, and the cells either side of
 // a hidden stretch do not point into it. That is what makes a line passing
 // behind a box end in a tee on each of the box's edges.
+//
+// A cell also remembers whether a line passes straight through it, which
+// is what tells lines that cross from lines that join.
 func (r *Raster) stroke(a, b Point, tag Tag) {
 	var fwd, back Dir
 	var dx, dy int
@@ -244,6 +298,13 @@ func (r *Raster) stroke(a, b Point, tag Tag) {
 			}
 			c := r.cell(p)
 			c.Mask |= m
+			across := false
+			if r.line && m == fwd|back {
+				c.through |= m
+				across = dy == 0
+			} else {
+				c.joint |= m
+			}
 			switch r.style {
 			case Dashed:
 				c.Dashed |= m
@@ -254,7 +315,11 @@ func (r *Raster) stroke(a, b Point, tag Tag) {
 			default:
 				c.Solid |= m
 			}
-			c.Tag = max(c.Tag, tag)
+			if across {
+				c.acrossTag = max(c.acrossTag, tag)
+			} else {
+				c.Tag = max(c.Tag, tag)
+			}
 		}
 	}
 }

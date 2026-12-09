@@ -11,6 +11,7 @@ var (
 	ErrBoxSize   = errors.New("a box needs two different rows and two different columns")
 	ErrLineShape = errors.New("a line needs two different points, each straight across or straight down from the last")
 	ErrEmptyText = errors.New("text is empty")
+	ErrSideEnd   = errors.New("an attached end stays between the corners of its side")
 )
 
 // Document is a drawing: a canvas of fixed size and the shapes on it, kept
@@ -72,8 +73,9 @@ func (d *Document) AddBox(r Rect) (*Box, error) {
 	return b, nil
 }
 
-// AddLine adds a line through pts, exactly as given. Use SnapEnds first to
-// join it to boxes it almost reaches.
+// AddLine adds a line through pts, exactly as given, with both ends free.
+// Use JoinEnds first to bring its ends onto the boxes it reaches, and
+// AttachLines afterwards to attach them there.
 func (d *Document) AddLine(pts ...Point) (*Line, error) {
 	if err := d.checkLine(pts); err != nil {
 		return nil, err
@@ -132,10 +134,15 @@ func (d *Document) CheckText(at Point, content string) error {
 }
 
 // Remove deletes the shape with the given ID and reports whether it existed.
+// Lines attached to a box that goes stay where they are, with those ends
+// free.
 func (d *Document) Remove(id ID) bool {
 	for i, s := range d.shapes {
 		if s.ID() == id {
 			d.shapes = append(d.shapes[:i], d.shapes[i+1:]...)
+			if _, ok := s.(*Box); ok {
+				d.detach(id)
+			}
 			return true
 		}
 	}

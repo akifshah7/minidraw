@@ -17,7 +17,9 @@ import (
 //     is always drawn on top;
 //   - boxes whose border shows in the cell, from the one on top down (see
 //     BoxAt): on a box's border the box is meant, also where a line joins it;
-//   - lines that show in the cell, the latest first;
+//   - lines that show in the cell, the latest first. Where lines only
+//     cross, the one going down is the one that shows (see Cell.Crossing),
+//     so those going down come before those going across;
 //   - boxes the cell is inside of, from the one on top down: an inner box
 //     before the box around it, otherwise the later before the earlier;
 //   - lines that pass through the cell hidden behind a box, the latest first.
@@ -73,10 +75,34 @@ func (d *Document) Pick(p Point) []Shape {
 	}
 	latestFirst(texts)
 	out = append(out, borders...)
+	if len(shown) > 1 {
+		r := NewRaster(Rect{X: p.X, Y: p.Y, W: 1, H: 1})
+		r.DrawAll(d)
+		if r.At(p).Crossing() {
+			// Latest first within each kind, and the ones going down last
+			// here, which is first in the end.
+			slices.SortStableFunc(shown, func(a, b Shape) int {
+				return goesDown(a.(*Line), p) - goesDown(b.(*Line), p)
+			})
+		}
+	}
 	latestFirst(shown)
 	out = append(out, insides...)
 	latestFirst(hidden)
 	return out
+}
+
+// goesDown returns 1 if l passes through p along its column, coming from
+// the cell above and going on to the cell below or the other way round,
+// and 0 if not.
+func goesDown(l *Line, p Point) int {
+	for i := 1; i < len(l.Points); i++ {
+		a, b := l.Points[i-1], l.Points[i]
+		if a.X == p.X && b.X == p.X && min(a.Y, b.Y) < p.Y && p.Y < max(a.Y, b.Y) {
+			return 1
+		}
+	}
+	return 0
 }
 
 // borderShowsAt reports whether p is on the border of b, the nth box, and
@@ -200,7 +226,8 @@ func extent(s Shape) Rect {
 }
 
 // Remember returns a function that puts the given shapes back the way they
-// are now: place, size and route. It is for changes that can be cancelled.
+// are now: place, size, route, and what the ends of a line carry. It is for
+// changes that can be cancelled.
 func Remember(shapes []Shape) (restore func()) {
 	var undo []func()
 	for _, s := range shapes {
@@ -209,8 +236,8 @@ func Remember(shapes []Shape) (restore func()) {
 			rect := s.Rect
 			undo = append(undo, func() { s.Rect = rect })
 		case *Line:
-			pts := append([]Point(nil), s.Points...)
-			undo = append(undo, func() { s.Points = append([]Point(nil), pts...) })
+			pts, ends := append([]Point(nil), s.Points...), s.Ends
+			undo = append(undo, func() { s.Points, s.Ends = append([]Point(nil), pts...), ends })
 		case *Text:
 			at := s.At
 			undo = append(undo, func() { s.At = at })
@@ -225,16 +252,22 @@ func Remember(shapes []Shape) (restore func()) {
 
 // MoveShapes moves the shapes together by dx columns and dy rows, or as far
 // that way as they can all go without one of them leaving the canvas, so
-// that they keep their places relative to each other. It returns how far
-// they went.
+// that they keep their places relative to each other. Lines attached to
+// boxes that move follow them (see Drag.Move). It returns how far the shapes
+// went.
 func (d *Document) MoveShapes(shapes []Shape, dx, dy int) (int, int) {
+	return d.Drag(shapes).Move(dx, dy)
+}
+
+// within cuts a step of dx columns and dy rows down to what the shapes can
+// take together without one of them leaving the canvas.
+func (d *Document) within(shapes []Shape, dx, dy int) (int, int) {
 	if len(shapes) == 0 {
 		return 0, 0
 	}
 	all := Extent(shapes)
 	dx = min(max(dx, -all.X), d.w-1-all.Right())
 	dy = min(max(dy, -all.Y), d.h-1-all.Bottom())
-	shift(shapes, dx, dy)
 	return dx, dy
 }
 
@@ -272,13 +305,19 @@ func shift(shapes []Shape, dx, dy int) {
 	}
 }
 
-// Clone returns a copy of s that is in no document and has no ID yet.
+// Clone returns a copy of s that is in no document and has no ID yet. The
+// copy of a line still names the boxes the line is attached to; Paste makes
+// that the copies of those boxes, if they are pasted with it.
 func Clone(s Shape) Shape {
 	switch s := s.(type) {
 	case *Box:
-		return &Box{Rect: s.Rect, Label: s.Label, Style: s.Style}
+		origin := s.id
+		if origin == 0 {
+			origin = s.origin
+		}
+		return &Box{Rect: s.Rect, Label: s.Label, Style: s.Style, origin: origin}
 	case *Line:
-		return &Line{Points: append([]Point(nil), s.Points...)}
+		return &Line{Points: append([]Point(nil), s.Points...), Ends: s.Ends}
 	case *Text:
 		return &Text{At: s.At, Content: s.Content}
 	}
@@ -294,9 +333,10 @@ var pasteStep = Point{X: 2, Y: 1}
 // themselves are left alone and need not be in the document.
 //
 // The copies keep their places relative to each other, so a line that ends
-// on a box copied with it ends on the copy of that box. Together they go
-// where the top left corner of their extent is at the cell at, with two
-// exceptions:
+// on a box copied with it ends on the copy of that box, and is attached to
+// the copy if it was attached to the box. An end attached to a box that is
+// not copied with it is free in the copy. Together they go where the top
+// left corner of their extent is at the cell at, with two exceptions:
 //
 //   - where they would not all be on the canvas there, they go as near to it
 //     as they can be;
@@ -320,7 +360,8 @@ func (d *Document) Paste(shapes []Shape, at Point) ([]Shape, error) {
 		return nil, ErrOutside
 	}
 	shift(copies, at.X-all.X, at.Y-all.Y)
-	d.MoveShapes(copies, 0, 0) // onto the canvas
+	dx, dy := d.within(copies, 0, 0) // onto the canvas
+	shift(copies, dx, dy)
 	for _, s := range copies {
 		if err := d.check(s); err != nil {
 			return nil, err
@@ -330,9 +371,11 @@ func (d *Document) Paste(shapes []Shape, at Point) ([]Shape, error) {
 	back := Remember(copies)
 	for _, dir := range []int{1, -1} {
 		for d.onTwin(copies) {
-			if dx, dy := d.MoveShapes(copies, dir*pasteStep.X, dir*pasteStep.Y); dx == 0 && dy == 0 {
+			dx, dy := d.within(copies, dir*pasteStep.X, dir*pasteStep.Y)
+			if dx == 0 && dy == 0 {
 				break
 			}
+			shift(copies, dx, dy)
 		}
 		if !d.onTwin(copies) {
 			break
@@ -340,14 +383,33 @@ func (d *Document) Paste(shapes []Shape, at Point) ([]Shape, error) {
 		back()
 	}
 
+	// Lines attached to boxes that were copied with them are attached to
+	// the copies; the IDs they hold are those of the boxes copied.
+	copied := map[ID]ID{}
 	for _, s := range copies {
 		switch s := s.(type) {
 		case *Box:
 			s.id = d.newID()
+			if s.origin != 0 {
+				copied[s.origin] = s.id
+			}
+			s.origin = 0
 		case *Line:
 			s.id = d.newID()
 		case *Text:
 			s.id = d.newID()
+		}
+	}
+	for _, s := range copies {
+		if l, ok := s.(*Line); ok {
+			for e := range l.Ends {
+				a := &l.Ends[e].Attach
+				if id, ok := copied[a.Box]; ok {
+					a.Box = id
+				} else {
+					*a = Attach{}
+				}
+			}
 		}
 	}
 	d.shapes = append(d.shapes, copies...)
@@ -441,12 +503,20 @@ func (b *Box) Corner(c Corner) Point {
 // ResizeBoxes moves the given corner of every one of the boxes by dx columns
 // and dy rows, the opposite corner staying where it is. The step is cut down
 // to what all of them can take: none becomes smaller than 2 by 2 or leaves
-// the canvas, so boxes resized together change by the same amount. It
-// returns how far the corners went.
+// the canvas, so boxes resized together change by the same amount. Lines
+// attached to the boxes follow (see Drag.Resize). It returns how far the
+// corners went.
 func (d *Document) ResizeBoxes(boxes []*Box, c Corner, dx, dy int) (int, int) {
-	if len(boxes) == 0 {
-		return 0, 0
+	shapes := make([]Shape, len(boxes))
+	for i, b := range boxes {
+		shapes[i] = b
 	}
+	return d.Drag(shapes).Resize(boxes, c, dx, dy)
+}
+
+// fitResize cuts a step of dx columns and dy rows for the given corner of
+// the boxes down to what all of them can take.
+func (d *Document) fitResize(boxes []*Box, c Corner, dx, dy int) (int, int) {
 	for _, b := range boxes {
 		r := b.Rect
 		if c.left() {
@@ -460,6 +530,12 @@ func (d *Document) ResizeBoxes(boxes []*Box, c Corner, dx, dy int) (int, int) {
 			dy = min(max(dy, -(r.H-2)), d.h-1-r.Bottom())
 		}
 	}
+	return dx, dy
+}
+
+// resize moves the given corner of every one of the boxes by dx columns and
+// dy rows, whatever that makes of them.
+func resize(boxes []*Box, c Corner, dx, dy int) {
 	for _, b := range boxes {
 		if c.left() {
 			b.Rect.X, b.Rect.W = b.Rect.X+dx, b.Rect.W-dx
@@ -472,7 +548,6 @@ func (d *Document) ResizeBoxes(boxes []*Box, c Corner, dx, dy int) (int, int) {
 			b.Rect.H += dy
 		}
 	}
-	return dx, dy
 }
 
 // MoveLinePoint moves point i of the line, an end or a corner, by dx columns
@@ -489,9 +564,17 @@ func (d *Document) ResizeBoxes(boxes []*Box, c Corner, dx, dy int) (int, int) {
 // A step that cannot be taken in full is cut down to the longest that can.
 // If none can, because the point would leave the canvas or the line would
 // be left without length, the line is unchanged and the error says why.
+//
+// An end attached to a box slides along the side it is on when it is moved
+// that way, as far as the last cell before the corner, and the line is
+// routed again from where the end now is. Moved any other way it comes off
+// the box, as does an end that another point's move takes off its side.
 func (d *Document) MoveLinePoint(l *Line, i, dx, dy int) (int, error) {
 	if i < 0 || i >= len(l.Points) {
 		return i, ErrLineShape
+	}
+	if at, slid, err := d.slideEnd(l, i, dx, dy); slid {
+		return at, err
 	}
 	var firstErr error
 	for n := max(abs(dx), abs(dy)); n >= 1; n-- {
@@ -499,6 +582,7 @@ func (d *Document) MoveLinePoint(l *Line, i, dx, dy int) (int, error) {
 		err := d.checkLine(pts)
 		if err == nil {
 			l.Points = pts
+			d.settle(l)
 			return at, nil
 		}
 		if firstErr == nil {
@@ -506,6 +590,48 @@ func (d *Document) MoveLinePoint(l *Line, i, dx, dy int) (int, error) {
 		}
 	}
 	return i, firstErr
+}
+
+// slideEnd moves point i of the line along the side of the box it is
+// attached to, if it is an attached end and dx, dy is a move along that
+// side; slid is false if it is not, and nothing is changed. The end stops
+// at the last cell before the corner.
+func (d *Document) slideEnd(l *Line, i, dx, dy int) (at int, slid bool, err error) {
+	e := 0
+	switch i {
+	case 0:
+	case len(l.Points) - 1:
+		e = 1
+	default:
+		return i, false, nil
+	}
+	a := l.Ends[e].Attach
+	b := d.Box(a.Box)
+	if b == nil {
+		return i, false, nil
+	}
+	along, across := dx, dy
+	if a.Side == East || a.Side == West {
+		along, across = dy, dx
+	}
+	if along == 0 || across != 0 {
+		return i, false, nil
+	}
+	n := a.length(b)
+	pos := min(max(a.Offset, 0), n-1)
+	lo, hi := span(n, pos)
+	to := min(max(pos+along, lo), hi)
+	if to == pos {
+		return i, true, ErrSideEnd
+	}
+	l.Ends[e].Attach.Offset = to
+	pts, ok := d.rerouteVia(l, l.Points)
+	if !ok {
+		l.Ends[e].Attach = a
+		return i, true, ErrOutside
+	}
+	l.Points = pts
+	return e * (len(pts) - 1), true, nil
 }
 
 // movePoint returns the points of a line with point i moved by dx, dy and
