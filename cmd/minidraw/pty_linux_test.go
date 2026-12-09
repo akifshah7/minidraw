@@ -402,6 +402,13 @@ func TestFilesOnARealTerminal(t *testing.T) {
 	tm.waitForStatus(" NORMAL │ New drawing: w saves it as ")
 	tm.send("b\x1b[1;2C\x1b[B\x1b[B\rdb\x1b")
 	tm.waitForStatus(" NORMAL  8,2  db.mdr* │ ")
+	// :q and Enter ask what q asks, and any key but y and w stays.
+	tm.send(":q")
+	tm.waitForStatus(" COMMAND │ Enter run  Esc cancel │ :q")
+	tm.send("\r")
+	tm.waitForStatus(" QUIT  8,2  db.mdr* │ Unsaved changes. Quit anyway?  y quit  w save first")
+	tm.send("n")
+	tm.waitForStatus(" NORMAL  8,2  db.mdr* │ ")
 	tm.send("q")
 	tm.waitForStatus(" QUIT  8,2  db.mdr* │ Unsaved changes. Quit anyway?  y quit  w save first")
 	tm.send("w")
@@ -430,13 +437,81 @@ func TestFilesOnARealTerminal(t *testing.T) {
 	tm.waitForStatus(" NORMAL │ Saved ")
 	tm.send("\x1b[D")
 	tm.waitForStatus(" NORMAL  0,0  1 selected  db.mdr │ ")
-	// With everything saved, q asks nothing.
-	tm.send("q")
-	if code := tm.waitForExit(); code != 0 {
-		t.Errorf("exit code %d after quitting, want 0", code)
-	}
 	if file, _ := os.ReadFile(path); !strings.Contains(string(file), "size 9x3 style double label") {
 		t.Errorf("after Ctrl+S the file holds:\n%s", file)
+	}
+	// :w and Enter, as typed in vim, save as well. The cursor is on the
+	// box, and the Enter does not go on to edit its label.
+	tm.send("3")
+	tm.waitForStatus(" NORMAL │ Rounded: ")
+	tm.send(":w")
+	tm.waitForStatus(" COMMAND │ Enter run  Esc cancel │ :w")
+	tm.send("\r")
+	tm.waitForStatus(" NORMAL │ Saved ")
+	tm.send("\x1b[C")
+	tm.waitForStatus(" NORMAL  1,0  1 selected  db.mdr │ ")
+	if file, _ := os.ReadFile(path); !strings.Contains(string(file), "size 9x3 style rounded label") {
+		t.Errorf("after :w the file holds:\n%s", file)
+	}
+	// :wq saves and quits, and the terminal is given back as it is
+	// after q.
+	tm.send("4")
+	tm.waitForStatus(" NORMAL │ Heavy: ")
+	tm.send(":wq\r")
+	if code := tm.waitForExit(); code != 0 {
+		t.Errorf("exit code %d after :wq, want 0", code)
+	}
+	if file, _ := os.ReadFile(path); !strings.Contains(string(file), "size 9x3 style heavy label") {
+		t.Errorf("after :wq the file holds:\n%s", file)
+	}
+
+	// With everything saved, :q asks nothing.
+	tm = startOnTerminal(t, 80, 24, path)
+	tm.waitForStatus(" NORMAL  0,0  db.mdr │ Opened ")
+	tm.send(":q\r")
+	if code := tm.waitForExit(); code != 0 {
+		t.Errorf("exit code %d after :q, want 0", code)
+	}
+
+	// :q! asks nothing either with a change that is not saved, and the
+	// file is as it was.
+	tm = startOnTerminal(t, 80, 24, path)
+	tm.waitForStatus(" NORMAL  0,0  db.mdr │ Opened ")
+	// :find takes the cursor back to the box.
+	tm.send("\x1b[1;2C\x1b[B")
+	tm.waitForStatus(" NORMAL  8,1  db.mdr │ ")
+	tm.send(":find DB\r")
+	tm.waitForStatus(` NORMAL  0,0  db.mdr │ Found "DB"`)
+	// Then :w with a name, which saves the drawing in a file of that
+	// name. That is its file from then on.
+	other := filepath.Join(dir, "other.mdr")
+	tm.send(":w " + other + "\r")
+	tm.waitFor("the status line to say that other.mdr is saved", func(s *vt.Terminal) bool {
+		scr := s.Screen()
+		return strings.HasSuffix(scr.Row(scr.H-1), "other.mdr: 1 shape")
+	})
+	tm.send("\x1b[C")
+	tm.waitForStatus(" NORMAL  1,0  other.mdr │ ")
+	// :export with a name writes the picture.
+	picture := filepath.Join(dir, "db.txt")
+	tm.send(":export " + picture + "\r")
+	tm.waitFor("the status line to say that db.txt is written", func(s *vt.Terminal) bool {
+		scr := s.Screen()
+		return strings.HasSuffix(scr.Row(scr.H-1), "db.txt: 1 shape")
+	})
+	if file, _ := os.ReadFile(picture); string(file) != "┏━━━━━━━┓\n┃  db   ┃\n┗━━━━━━━┛\n" {
+		t.Errorf("after :export db.txt holds:\n%s", file)
+	}
+	tm.send("5")
+	tm.waitForStatus(" NORMAL │ Dashed: ")
+	tm.send(":q!\r")
+	if code := tm.waitForExit(); code != 0 {
+		t.Errorf("exit code %d after :q!, want 0", code)
+	}
+	for _, name := range []string{path, other} {
+		if file, _ := os.ReadFile(name); !strings.Contains(string(file), "size 9x3 style heavy label") {
+			t.Errorf("after :q! %s holds:\n%s", name, file)
+		}
 	}
 
 	if err := os.WriteFile(path, []byte(want[:len(want)-9]), 0o644); err != nil {

@@ -38,10 +38,13 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 	size := fs.String("size", "80x24", "screen size for -play, as `WIDTHxHEIGHT`")
 	cursor := fs.Bool("cursor", false, "with -play, show the cell the cursor is on as █ in the printed screen")
 	export := fs.String("export", "", "write the drawing in FILE out as text and exit, without a screen: `FORMAT` is txt for the drawing as it looks on screen, or ascii for the same with + - | for borders and lines and > < ^ v for arrow heads")
+	commands := fs.String("run", "", "run the commands in the file `COMMANDS` on the drawing in FILE and exit, without a screen: the commands typed after : in the editor, one to a line, such as  export ascii flow.txt  (- reads them from the standard input)")
+	overwrite := fs.Bool("overwrite", false, "with -run, let the commands write over files that are there already")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: minidraw [-canvas WIDTHxHEIGHT] [FILE]")
 		fmt.Fprintln(stderr, "       minidraw -play KEYS [-size WIDTHxHEIGHT] [-cursor] [-canvas WIDTHxHEIGHT] [FILE]")
 		fmt.Fprintln(stderr, "       minidraw -export FORMAT FILE [OUT]")
+		fmt.Fprintln(stderr, "       minidraw -run COMMANDS [-overwrite] FILE")
 		fs.PrintDefaults()
 		fmt.Fprintln(stderr, "\nFILE is the drawing to open. If there is no such file yet, it is the name")
 		fmt.Fprintln(stderr, "that a new drawing is saved under. FILE can also be a diagram written as")
@@ -50,6 +53,12 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 		fmt.Fprintln(stderr, "arrows, and is itself left as it is.")
 		fmt.Fprintln(stderr, "\nWith -export, OUT is the file to write, in place of what it held. Without")
 		fmt.Fprintln(stderr, "OUT, or with - for it, the text goes to the standard output.")
+		fmt.Fprintln(stderr, "\nWith -run, COMMANDS is a text file of the commands of the editor's command")
+		fmt.Fprintln(stderr, "line, w, w NAME, q, q!, wq, export [txt|ascii] NAME and find TEXT, one to a")
+		fmt.Fprintln(stderr, "line, with or without the colon. Lines that begin with # are remarks. It")
+		fmt.Fprintln(stderr, "stops at the first command that cannot be carried out, with exit status 1.")
+		fmt.Fprintln(stderr, "A command that would ask something is one of those, and so is one that")
+		fmt.Fprintln(stderr, "would write over a file, unless -overwrite is given.")
 		fmt.Fprintln(stderr, "\nIn a -play script ordinary characters are typed as they stand and other keys")
 		fmt.Fprintln(stderr, "are named in angle brackets: <Right*12><S-Down><Enter><Esc><Resize 100x30>.")
 	}
@@ -66,12 +75,23 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	if given["export"] {
-		for _, other := range []string{"play", "size", "cursor", "canvas"} {
+		for _, other := range []string{"play", "size", "cursor", "canvas", "run", "overwrite"} {
 			if given[other] {
 				return usage("-export writes a file and exits: it does not go with -%s", other)
 			}
 		}
 		return exportFile(*export, fs.Args(), stdout, stderr, usage)
+	}
+	if given["run"] {
+		for _, other := range []string{"play", "size", "cursor", "canvas"} {
+			if given[other] {
+				return usage("-run runs commands on a drawing and exits: it does not go with -%s", other)
+			}
+		}
+		return runCommands(*commands, *overwrite, fs.Args(), stdin, stdout, stderr, usage)
+	}
+	if given["overwrite"] {
+		return usage("-overwrite is for the commands of -run")
 	}
 	if fs.NArg() > 1 {
 		return usage("unexpected argument %q: one file at a time, and options go before it", fs.Arg(1))
@@ -191,6 +211,55 @@ func exportFile(format string, args []string, stdout, stderr *os.File, usage fun
 	}
 	if text == "" {
 		fmt.Fprintf(stderr, "minidraw: %s is a drawing with nothing in it, and so is the export\n", name)
+	}
+	return 0
+}
+
+// runCommands runs the commands in the file script, or on the standard
+// input if that is -, on the drawing in the file args[0], or on the one
+// that the description in it is of. It needs no terminal. What the status
+// line would say after each command goes to the standard output. The first
+// command that is not carried out ends it, with the line and the reason.
+func runCommands(script string, overwrite bool, args []string, stdin, stdout, stderr *os.File, usage func(string, ...any) int) int {
+	switch len(args) {
+	case 0:
+		return usage("-run needs the drawing to run the commands on: minidraw -run COMMANDS FILE")
+	case 1:
+	default:
+		return usage("unexpected argument %q: -run takes one drawing, and options go before it", args[1])
+	}
+	name := args[0]
+	from, shown := stdin, "the standard input"
+	if script != "-" {
+		f, err := os.Open(script)
+		if err != nil {
+			var pathErr *iofs.PathError
+			if errors.As(err, &pathErr) {
+				err = pathErr.Err // what went wrong, without "open" and the name again
+			}
+			fmt.Fprintf(stderr, "minidraw: cannot read the commands in %s: %v\n", script, err)
+			return exitFailure
+		}
+		defer f.Close()
+		from, shown = f, script
+	}
+	// The screen is never shown; its size only says where the view is.
+	ed := editor.New(diagram.New(1, 1), 80, 24)
+	if err := ed.Open(name); err != nil {
+		// A drawing that is not there is not begun, as it is in the
+		// editor: there is nothing in it to run a command on.
+		fmt.Fprintf(stderr, "minidraw: cannot open %s: %v\n", name, err)
+		return exitFailure
+	}
+	err := app.Commands(ed, from, stdout, overwrite)
+	var failed *app.CommandError
+	switch {
+	case errors.As(err, &failed):
+		fmt.Fprintf(stderr, "minidraw: %s: line %d: %v\n", shown, failed.Line, failed.Err)
+		return exitFailure
+	case err != nil:
+		fmt.Fprintf(stderr, "minidraw: %s: %v\n", shown, err)
+		return exitFailure
 	}
 	return 0
 }

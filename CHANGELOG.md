@@ -4,6 +4,105 @@ What changed, newest first. [FEATURES.md](FEATURES.md) has the whole plan.
 
 ## Unreleased
 
+### The `:` commands from the shell: `-run`
+
+#### Added
+
+- `minidraw -run COMMANDS FILE` carries out the commands of the command
+  line on a drawing, or on a diagram written as text, with no screen:
+  COMMANDS is a text file with one command to a line, `w`, `w NAME`,
+  `q`, `q!`, `wq`, `export [txt|ascii] NAME` or `find TEXT`, with the
+  colon or without it. Lines with nothing on them and lines that begin
+  with `#` are passed over, and `-run -` reads the commands from the
+  standard input.
+- Each command prints what the status line would say after it. The
+  first that cannot be carried out ends the run with exit status 1, the
+  name of the file of commands, the number of the line and the reason:
+  `minidraw: pictures.txt: line 3: Not found: no label or text has
+  "cache" in it`. `q`, `q!` and `wq` end it where they stand.
+- A command that would ask something is not carried out, since nobody
+  is there to answer: `w` in a drawing that has no file, `export` with
+  no name, and any command that would write over a file that is there.
+  `-overwrite` lets the commands of a run write over files. The
+  drawing's own file is never exported over.
+- FILE has to be there: `-run` does not begin a new drawing.
+- `Editor.Command` runs one command with nobody at the keys and says
+  whether it was carried out, and `app.Commands` runs a script of them.
+- `minidraw -h` lists `-run` and `-overwrite` and says what a file of
+  commands holds.
+- Tests: `commands_test.go` in `internal/app`, the commands with nobody
+  at the keys in `command_test.go`, and `-run` with real files, from a
+  file and from the standard input, in the tests of the program.
+
+#### Changed
+
+- Nothing on screen. Inside the editor, the messages that say a command
+  was not carried out (`Not saved`, `Not exported`, `Not found`, `Not a
+  command`, `Nothing to export`) are marked as such where they are set
+  (`refuse`), so that a run of commands stops at them without reading
+  their wording.
+
+### A command line, with `:w`, `:w NAME`, `:q`, `:q!`, `:wq`, `:export [txt|ascii] NAME` and `:find TEXT`
+
+#### Added
+
+- `:` opens a command line in the status line, as in vim: ` COMMAND │
+  Enter run  Esc cancel │ :`. What is typed after it is run by `Enter`.
+  `Esc` or `Ctrl+C` leaves it with nothing done, and so do `Enter` with
+  nothing typed and `Backspace` when there is nothing left to take out.
+  The caret moves in it as in a file name.
+- `:w` saves, exactly as `w` does: to the drawing's file, asking for a
+  name if it has none and before writing over a file the drawing did not
+  come from.
+- `:w NAME` saves under that name, exactly as `W` does with the name
+  typed: a file of that name that is there already, and is not the one
+  this drawing came from, is asked about first, and the file is the
+  drawing's file from then on. The name is everything after the `w`.
+- `:q` quits, exactly as `q` does: at once when everything is saved, and
+  with `Unsaved changes. Quit anyway?` when there are changes that are
+  not, where `y` quits, `w` saves first and any other key stays.
+- `:wq` saves and then quits. If the save does not go through, the
+  editor stays open with the drawing and its changes: the status line
+  says `Not saved` and why when the file could not be written, and `Esc`
+  at the name of a drawing that has none, or anything but `y` at the
+  question about writing over a file, is neither a save nor a quit.
+- `:q!` quits without asking. Changes that are not saved are lost, and
+  the file is as it was last saved.
+- `:export NAME` writes the picture that `E`, `t` and the name write:
+  the drawing as text the way it looks on the canvas, or the selection
+  if there is one. A file that is there already is asked about unless
+  this drawing was exported to it before, the drawing's own file is
+  refused, and a drawing with nothing in it has nothing to export.
+  `:export` with no name asks for one, as `E` and `t` do.
+- `:export ascii NAME` writes the picture that `E`, `a` and the name
+  write, in ASCII, and `:export txt NAME` is `:export NAME`. The kind is
+  the first word, as after `-export` in the shell, in small letters or
+  capitals, and the name is all that follows it; `:export ascii` with no
+  name asks for one.
+- `:find TEXT` puts the cursor on the first shape that has the text in
+  its label, or in its text if it is one, and brings the shape into
+  view. The first is the one highest up and, in one row, the one
+  furthest left. Capitals and small letters are the same and a line
+  break in a label counts as a space. With several the status line says
+  how many there are, `Found "gateway": the first of 3, from the top`,
+  and with none it says so and the cursor stays. Nothing is selected or
+  changed.
+- Those are the commands so far. Anything else (`:x`, `:wq NAME`,
+  `:e NAME`) is named in the status line and does nothing.
+- Tests: `command_test.go` and `find_test.go` in `internal/editor`,
+  every command in a script of keys with a file on disk, one of them a
+  file in a folder that is not there, and every command but `:export
+  ascii` typed on a real pseudo-terminal.
+
+#### Fixed
+
+- `:w` and `Enter` typed out of habit looked as if nothing had happened.
+  The colon was passed over and `w` did save, but the `Enter` was taken
+  as a key of its own: with the cursor on a box or a text it began the
+  typing of the label or the text, and anywhere else the status line
+  said `Nothing to edit here` where it had just said `Saved …`. The
+  `Enter` now belongs to the command, and the message stays.
+
 ### A round of reports from use
 
 Eight things that went wrong while drawing real diagrams, each tried

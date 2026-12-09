@@ -70,7 +70,8 @@ type filing struct {
 	exported   map[string]bool
 }
 
-// prompt is the file name being typed in the status line.
+// prompt is what is being typed in the status line: a file name, the
+// spacing of the grid, or a command.
 type prompt struct {
 	buf []rune
 	// pos is where the next character goes, as in typing.
@@ -210,7 +211,7 @@ func (e *Editor) write(name string) {
 	if err := e.files.Write(name, e.doc); err != nil {
 		// Whatever the save was on the way to is off: the drawing is
 		// still only here.
-		e.msg = fmt.Sprintf("Not saved: %s: %v", shownName(name), err)
+		e.refuse("Not saved: %s: %v", shownName(name), err)
 		return
 	}
 	e.file, e.onDisk, e.saved = name, true, e.doc.Encode()
@@ -267,15 +268,22 @@ func (e *Editor) questionKey(k input.Key) {
 	}
 }
 
-// promptKey handles a key while a file name is being typed.
+// promptKey handles a key while a file name, a spacing or a command is
+// being typed.
 func (e *Editor) promptKey(k input.Key) {
 	p := &e.prompt
 	switch {
 	case k.Code == input.Esc, isInterrupt(k):
 		e.leaveFiles()
+	case k.Code == input.Backspace && e.mode == Command && len(p.buf) == 0:
+		// Taking out the colon itself, as in vim.
+		e.leaveFiles()
 	case k.Code == input.Enter:
 		name := strings.TrimSpace(string(p.buf))
 		switch {
+		case e.mode == Command:
+			e.leaveFiles()
+			e.runCommand(name)
 		case name == "":
 			// Nothing to act on yet; Esc is the way out.
 		case e.mode == SaveAs:
@@ -335,15 +343,16 @@ func (p *prompt) insert(s string) {
 }
 
 // asking reports whether something is being typed in the status line: a
-// file name, or the spacing of the grid.
+// file name, the spacing of the grid, or a command.
 func (e *Editor) asking() bool {
-	return e.mode == SaveAs || e.mode == OpenFile || e.mode == ExportTo || e.mode == Spacing
+	return e.mode == SaveAs || e.mode == OpenFile || e.mode == ExportTo || e.mode == Spacing || e.mode == Command
 }
 
 // promptLine is the status line while a file name is being typed, and the
 // column of the caret in it. What comes before the name gives way to it as
 // the screen narrows or the name grows; a name wider than the screen shows
-// the part the caret is in.
+// the part the caret is in. A command keeps its colon in front of it for
+// as long as both fit.
 func (e *Editor) promptLine() (line []rune, caret int) {
 	verb, label := "save", "Save as: "
 	switch {
@@ -358,13 +367,22 @@ func (e *Editor) promptLine() (line []rune, caret int) {
 	}
 	mode := " " + e.mode.String()
 	p := &e.prompt
-	for _, lead := range []string{
+	leads := []string{
 		mode + " │ Enter " + verb + "  Esc cancel │ " + label,
 		mode + " │ " + label,
 		" " + label,
 		" ",
 		"",
-	} {
+	}
+	if e.mode == Command {
+		leads = []string{
+			mode + " │ Enter run  Esc cancel │ :",
+			mode + " │ :",
+			":",
+			"",
+		}
+	}
+	for _, lead := range leads {
 		// One cell more than the name, for the caret after its end.
 		if lead := []rune(lead); len(lead)+len(p.buf)+1 <= e.w {
 			return append(lead, p.buf...), len(lead) + p.pos
@@ -412,11 +430,34 @@ func (e *Editor) question() []string {
 // export starts an export of the selection, or of the whole drawing if
 // nothing is selected, by asking what kind of text it is to be.
 func (e *Editor) export() {
+	if e.canExport() {
+		e.mode = ExportAs
+	}
+}
+
+// canExport reports whether there is anything to export, and says so in
+// the status line if there is not.
+func (e *Editor) canExport() bool {
 	if len(e.exportShapes()) == 0 {
-		e.msg = "Nothing to export: the drawing is empty"
+		e.refuse("Nothing to export: the drawing is empty")
+		return false
+	}
+	return true
+}
+
+// exportAs starts the export that t picks after E, as text the way it
+// looks on screen, or the one that a picks, in ASCII: to the named file,
+// or with the name asked for as it is there if none is given.
+func (e *Editor) exportAs(ascii bool, name string) {
+	if !e.canExport() {
 		return
 	}
-	e.mode = ExportAs
+	e.exp = export{active: true, ascii: ascii}
+	if name == "" {
+		e.askName(ExportTo, e.exportName())
+		return
+	}
+	e.exportTo(name)
 }
 
 // exportShapes returns the shapes an export is of, bottom first.
@@ -459,7 +500,7 @@ func (e *Editor) exportTo(name string) {
 	switch {
 	case e.file != "" && e.files.Same(name, e.file):
 		e.leaveFiles()
-		e.msg = fmt.Sprintf("Not exported: %s is the file of the drawing itself", shownName(name))
+		e.refuse("Not exported: %s is the file of the drawing itself", shownName(name))
 	case e.files.Exists(name) && !e.exported[name]:
 		e.target, e.mode = name, ConfirmOverwrite
 	default:
@@ -478,7 +519,7 @@ func (e *Editor) writeExport(name string) {
 	}
 	e.leaveFiles()
 	if err := e.files.WriteText(name, []byte(diagram.PlainText(shapes, ascii))); err != nil {
-		e.msg = fmt.Sprintf("Not exported: %s: %v", shownName(name), err)
+		e.refuse("Not exported: %s: %v", shownName(name), err)
 		return
 	}
 	if e.exported == nil {

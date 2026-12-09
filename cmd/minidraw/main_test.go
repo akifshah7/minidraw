@@ -264,6 +264,394 @@ func TestSavesToAndOpensTheFileNamed(t *testing.T) {
 	}
 }
 
+// :w and Enter, typed as in vim, write the file that w writes, and the
+// Enter is not left over for the shape under the cursor. :q and Enter quit
+// as q does, and :q! without asking.
+func TestColonCommandsWithAFileOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	const name = "joined.mdr"
+	path := filepath.Join(dir, name)
+
+	stdout, stderr, code := runProgramIn(t, dir, "-size", "110x6", "-play", joined+":w", name)
+	if want := " COMMAND │ Enter run  Esc cancel │ :w\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf("before Enter: exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("the file was written before Enter")
+	}
+
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x6", "-play", joined+":w<Enter>", name)
+	if want := " NORMAL  16,2  joined.mdr │ Saved joined.mdr: 3 shapes\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	if file, err := os.ReadFile(path); err != nil || string(file) != joinedFile {
+		t.Fatalf("the file holds (%v):\n%s\nwant:\n%s", err, file, joinedFile)
+	}
+
+	// Opened again, the cursor is on a box, where Enter by itself edits
+	// the label.
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x6", "-play", ":w<Enter>", name)
+	if want := " NORMAL  2,1  joined.mdr │ Saved joined.mdr: 3 shapes\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf("on a box: exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	if file, _ := os.ReadFile(path); string(file) != joinedFile {
+		t.Errorf("saved again, the file holds:\n%s\nwant:\n%s", file, joinedFile)
+	}
+
+	// :q ends the script as q does: what comes after it is not played.
+	// With a change that is not saved it asks, and the file is as it was.
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x6", "-play", ":q<Enter>2w", name)
+	if want := " NORMAL  2,1  joined.mdr │ b box  l line  t text  e edit  s select  v area  w save  o open  E export  q quit\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf(":q: exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x6", "-play", "2:q<Enter>", name)
+	if want := " QUIT  2,1  joined.mdr* │ Unsaved changes. Quit anyway?  y quit  w save first  other keys stay\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf(":q with a change: exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	if file, _ := os.ReadFile(path); string(file) != joinedFile {
+		t.Errorf("after :q the file holds:\n%s\nwant:\n%s", file, joinedFile)
+	}
+
+	// :q! asks nothing: the script ends with the change on screen, the w
+	// after it is not played, and the file is as it was.
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x6", "-play", "2:q!<Enter>w", name)
+	if want := " NORMAL  2,1  1 selected  joined.mdr* │ m move"; code != 0 || stderr != "" || !strings.Contains(stdout, want) {
+		t.Errorf(":q! with a change: exit %d, stderr %q, stdout:\n%s\nwant a status line that starts %q", code, stderr, stdout, want)
+	}
+	if file, _ := os.ReadFile(path); string(file) != joinedFile {
+		t.Errorf("after :q! the file holds:\n%s\nwant:\n%s", file, joinedFile)
+	}
+}
+
+// :w with a name writes the file of that name, which is the drawing's file
+// from then on, and asks before it writes over a file that is there.
+func TestColonWWithANameOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	const name, copied = "joined.mdr", "copy.mdr"
+
+	stdout, stderr, code := runProgramIn(t, dir, "-size", "110x6", "-play", joined+":w "+copied+"<Enter>", name)
+	if want := " NORMAL  16,2  copy.mdr │ Saved copy.mdr: 3 shapes\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	if file, err := os.ReadFile(filepath.Join(dir, copied)); err != nil || string(file) != joinedFile {
+		t.Fatalf("copy.mdr holds (%v):\n%s\nwant:\n%s", err, file, joinedFile)
+	}
+	if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+		t.Error("joined.mdr was written too")
+	}
+
+	// From another drawing, the file is there already: a question, and
+	// the file is as it was unless the answer is y.
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x6", "-play", "thi<Esc>:w "+copied+"<Enter>", name)
+	if want := " SAVE  0,0  joined.mdr* │ copy.mdr is already there. Overwrite it?  y overwrite  other keys stay\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf("a file that is there: exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x6", "-play", "thi<Esc>:w "+copied+"<Enter><Enter>", name)
+	if want := " NORMAL  0,0  joined.mdr* │ Not saved\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf("Enter at the question: exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	if file, _ := os.ReadFile(filepath.Join(dir, copied)); string(file) != joinedFile {
+		t.Fatalf("without a yes copy.mdr holds:\n%s\nwant:\n%s", file, joinedFile)
+	}
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x6", "-play", "thi<Esc>:w "+copied+"<Enter>y", name)
+	if want := " NORMAL  0,0  copy.mdr │ Saved copy.mdr: 1 shape\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf("y at the question: exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	if file, _ := os.ReadFile(filepath.Join(dir, copied)); string(file) != "minidraw 1\ncanvas 400x200\n\ntext 1 at 0,0 \"hi\"\nend\n" {
+		t.Errorf("after y copy.mdr holds:\n%s", file)
+	}
+}
+
+// :export with a name writes the picture that -export txt writes, and asks
+// before it writes over a file that is there. :export ascii with a name
+// writes the one that -export ascii writes.
+func TestColonExportOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	const name, out = "joined.mdr", "joined.txt"
+	const picture = "┌───────┐     ┌───────┐\n│   a   ├────►│   b   │\n└───────┘     └───────┘\n"
+
+	stdout, stderr, code := runProgramIn(t, dir, "-size", "110x6", "-play", joined+"w:export "+out+"<Enter>", name)
+	if want := " NORMAL  16,2  joined.mdr │ Exported to joined.txt: 3 shapes\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	if file, err := os.ReadFile(filepath.Join(dir, out)); err != nil || string(file) != picture {
+		t.Fatalf("joined.txt holds (%v):\n%s\nwant:\n%s", err, file, picture)
+	}
+	if fromShell, stderr, code := runProgramIn(t, dir, "-export", "txt", name); code != 0 || stderr != "" || fromShell != picture {
+		t.Errorf("-export txt: exit %d, stderr %q, stdout:\n%s\nwant what :export wrote:\n%s", code, stderr, fromShell, picture)
+	}
+
+	// Opened again, the editor has not exported to the file: a question,
+	// and the file is as it was unless the answer is y.
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x6", "-play", "2:export "+out+"<Enter>", name)
+	if want := " EXPORT  2,1  joined.mdr* │ joined.txt is already there. Overwrite it?  y overwrite  other keys stay\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf("a file that is there: exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	if file, _ := os.ReadFile(filepath.Join(dir, out)); string(file) != picture {
+		t.Fatalf("without a yes joined.txt holds:\n%s\nwant:\n%s", file, picture)
+	}
+	// The selection is what is exported while there is one.
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x6", "-play", "2:export "+out+"<Enter>y", name)
+	if want := " NORMAL  2,1  1 selected  joined.mdr* │ Exported to joined.txt: the selection, 1 of 3 shapes\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf("y at the question: exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	if file, _ := os.ReadFile(filepath.Join(dir, out)); string(file) != "╔═══════╗\n║   a   ║\n╚═══════╝\n" {
+		t.Errorf("after y joined.txt holds:\n%s", file)
+	}
+	if file, _ := os.ReadFile(filepath.Join(dir, name)); string(file) != joinedFile {
+		t.Errorf("the drawing's file holds:\n%s\nwant:\n%s", file, joinedFile)
+	}
+
+	// :export ascii writes the picture that -export ascii writes.
+	const ascii = "joined.ascii"
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x6", "-play", ":export ascii "+ascii+"<Enter>", name)
+	if want := " NORMAL  2,1  joined.mdr │ Exported to joined.ascii: 3 shapes, in ASCII\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf(":export ascii: exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	if file, err := os.ReadFile(filepath.Join(dir, ascii)); err != nil || string(file) != joinedASCII {
+		t.Errorf("joined.ascii holds (%v):\n%s\nwant:\n%s", err, file, joinedASCII)
+	}
+	if fromShell, stderr, code := runProgramIn(t, dir, "-export", "ascii", name); code != 0 || stderr != "" || fromShell != joinedASCII {
+		t.Errorf("-export ascii: exit %d, stderr %q, stdout:\n%s\nwant what :export ascii wrote:\n%s", code, stderr, fromShell, joinedASCII)
+	}
+}
+
+// :find puts the cursor on the box with that label, in a drawing opened
+// from a file and in one made from a description.
+func TestColonFindOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "joined.mdr"), []byte(joinedFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := runProgramIn(t, dir, "-size", "110x6", "-cursor", "-play", ":find B<Enter>", "joined.mdr")
+	want := strings.Join([]string{
+		"",
+		"  ┌───────┐     █───────┐",
+		"  │   a   ├────►│   b   │",
+		"  └───────┘     └───────┘",
+		"",
+		` NORMAL  16,1  joined.mdr │ Found "B"`,
+		"",
+	}, "\n")
+	if stdout != want || stderr != "" || code != 0 {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, want)
+	}
+
+	// A box of a description is found by its label, or by its name
+	// where that is what it shows.
+	const shop = "box web \"Web shop\"\nbox order-service\nweb -> order-service\n"
+	if err := os.WriteFile(filepath.Join(dir, "shop.txt"), []byte(shop), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x12", "-cursor", "-play", ":find order<Enter>", "shop.txt")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "█") || !strings.Contains(stdout, `│ Found "order"`) {
+		t.Fatalf("in a description: exit %d, stderr %q, stdout:\n%s", code, stderr, stdout)
+	}
+	rows := strings.Split(stdout, "\n")
+	for i, row := range rows {
+		if at := strings.Index(row, "█"); at >= 0 {
+			if under := []rune(rows[i+1]); !strings.HasPrefix(string(under[len([]rune(row[:at])):]), "│ order-service │") {
+				t.Errorf("the cursor is not on the corner of order-service:\n%s", stdout)
+			}
+		}
+	}
+}
+
+// -run carries out a file of commands on a drawing with no screen: the
+// commands of the editor's command line, one to a line. It says what each
+// did, stops at the first that cannot be carried out, and writes over no
+// file unless it is told to.
+func TestRunCommands(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	write("joined.mdr", joinedFile)
+	write("cmds.txt", "# pictures of the drawing, and a copy\n"+
+		"find b\n"+
+		"export joined.txt\n"+
+		"  :export ascii joined.ascii\r\n"+
+		"\n"+
+		"w copy.mdr\n")
+	const said = "Found \"b\"\n" +
+		"Exported to joined.txt: 3 shapes\n" +
+		"Exported to joined.ascii: 3 shapes, in ASCII\n" +
+		"Saved copy.mdr: 3 shapes\n"
+
+	stdout, stderr, code := runProgramIn(t, dir, "-run", "cmds.txt", "joined.mdr")
+	if code != 0 || stderr != "" || stdout != said {
+		t.Fatalf("exit %d, stderr %q, stdout:\n%s\nwant:\n%s", code, stderr, stdout, said)
+	}
+	if read("joined.txt") != joinedText || read("joined.ascii") != joinedASCII || read("copy.mdr") != joinedFile || read("joined.mdr") != joinedFile {
+		t.Errorf("joined.txt holds:\n%s\njoined.ascii:\n%s\ncopy.mdr:\n%s\njoined.mdr:\n%s", read("joined.txt"), read("joined.ascii"), read("copy.mdr"), read("joined.mdr"))
+	}
+
+	// Run again, the files are there: the first command that would write
+	// over one is where it stops, and they are as they were.
+	write("joined.txt", "kept\n")
+	stdout, stderr, code = runProgramIn(t, dir, "-run", "cmds.txt", "joined.mdr")
+	if want := "minidraw: cmds.txt: line 3: Not exported: joined.txt is already there, and a script cannot be asked whether to write over it. With -overwrite it is written over\n"; code != 1 || stderr != want || stdout != "Found \"b\"\n" {
+		t.Errorf("with the files there: exit %d, stdout %q, stderr %q; want exit 1 and %q", code, stdout, stderr, want)
+	}
+	if read("joined.txt") != "kept\n" {
+		t.Errorf("joined.txt was written over:\n%s", read("joined.txt"))
+	}
+	// With -overwrite they are written over.
+	stdout, stderr, code = runProgramIn(t, dir, "-run", "cmds.txt", "-overwrite", "joined.mdr")
+	if code != 0 || stderr != "" || stdout != said || read("joined.txt") != joinedText {
+		t.Errorf("with -overwrite: exit %d, stderr %q, stdout:\n%s\njoined.txt:\n%s", code, stderr, stdout, read("joined.txt"))
+	}
+	// The drawing's own file is not exported over even then, and w
+	// alone, which writes the drawing where it is, needs no leave.
+	write("own.txt", "w\nexport joined.mdr\n")
+	stdout, stderr, code = runProgramIn(t, dir, "-run", "own.txt", "-overwrite", "joined.mdr")
+	if want := "minidraw: own.txt: line 2: Not exported: joined.mdr is the file of the drawing itself\n"; code != 1 || stderr != want || stdout != "Saved joined.mdr: 3 shapes\n" || read("joined.mdr") != joinedFile {
+		t.Errorf("an export over the drawing: exit %d, stdout %q, stderr %q; want exit 1 and %q", code, stdout, stderr, want)
+	}
+
+	// The commands can come from the standard input. q ends them: what
+	// follows is not run, and says nothing.
+	cmd := minidraw(t, "-run", "-", "joined.mdr")
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader("find a\nq\nfind nothing\nnonsense\n")
+	out, err := cmd.Output()
+	if err != nil || string(out) != "Found \"a\"\n" {
+		t.Errorf("from the standard input: %v, stdout %q", err, out)
+	}
+	cmd = minidraw(t, "-run", "-", "joined.mdr")
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader("find a\n\nfind nothing\nfind b\n")
+	var errOut bytes.Buffer
+	cmd.Stderr = &errOut
+	out, _ = cmd.Output()
+	if want := "minidraw: the standard input: line 3: Not found: no label or text has \"nothing\" in it\n"; cmd.ProcessState.ExitCode() != 1 || string(out) != "Found \"a\"\n" || errOut.String() != want {
+		t.Errorf("a command that fails, from the standard input: exit %d, stdout %q, stderr %q; want exit 1 and %q", cmd.ProcessState.ExitCode(), out, errOut.String(), want)
+	}
+
+	// A description is opened as a drawing that has no file: w with a
+	// name makes the drawing's file, and w alone has nowhere to write.
+	write("shop.txt", "box web \"Web shop\"\nbox api\nweb -> api\n")
+	write("make.txt", "w shop.mdr\nfind api\n")
+	stdout, stderr, code = runProgramIn(t, dir, "-run", "make.txt", "shop.txt")
+	if code != 0 || stderr != "" || stdout != "Saved shop.mdr: 3 shapes\nFound \"api\"\n" || !strings.HasPrefix(read("shop.mdr"), "minidraw 1\n") || !strings.Contains(read("shop.mdr"), `label "Web shop"`) {
+		t.Errorf("a drawing from a description: exit %d, stderr %q, stdout %q, shop.mdr:\n%s", code, stderr, stdout, read("shop.mdr"))
+	}
+	write("save.txt", "w\n")
+	stdout, stderr, code = runProgramIn(t, dir, "-run", "save.txt", "shop.txt")
+	if want := "minidraw: save.txt: line 1: Not saved: the drawing has no file yet, and a script cannot be asked for a name. Give one, as in w NAME\n"; code != 1 || stderr != want || stdout != "" || read("shop.txt") != "box web \"Web shop\"\nbox api\nweb -> api\n" {
+		t.Errorf("w on a description: exit %d, stdout %q, stderr %q; want exit 1 and %q", code, stdout, stderr, want)
+	}
+
+	// What is not a command is refused with its line, and so is a key
+	// of the editor, which a command is not.
+	write("keys.txt", "find a\nb\n")
+	stdout, stderr, code = runProgramIn(t, dir, "-run", "keys.txt", "joined.mdr")
+	if want := "minidraw: keys.txt: line 2: Not a command: :b. There are :w, :q, :q!, :wq, :export and :find\n"; code != 1 || stderr != want || stdout != "Found \"a\"\n" {
+		t.Errorf("a key as a command: exit %d, stdout %q, stderr %q; want exit 1 and %q", code, stdout, stderr, want)
+	}
+
+	// A drawing that is not there is not begun, a file that is not a
+	// drawing is refused as it is when it is opened, and no command is
+	// run on either.
+	write("cut.mdr", joinedFile[:len(joinedFile)-4])
+	write("touch.txt", "w made.mdr\n")
+	for _, tt := range []struct{ name, want string }{
+		{"nope.mdr", "minidraw: cannot open nope.mdr: "},
+		{"cut.mdr", "minidraw: cannot open cut.mdr: line "},
+	} {
+		stdout, stderr, code = runProgramIn(t, dir, "-run", "touch.txt", tt.name)
+		if code != 1 || stdout != "" || !strings.HasPrefix(stderr, tt.want) {
+			t.Errorf("-run on %s: exit %d, stdout %q, stderr %q; want exit 1 and %q", tt.name, code, stdout, stderr, tt.want)
+		}
+	}
+	for _, name := range []string{"nope.mdr", "made.mdr"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			t.Errorf("%s was made", name)
+		}
+	}
+	// Nor is one run if the commands cannot be read.
+	stdout, stderr, code = runProgramIn(t, dir, "-run", "nocmds.txt", "joined.mdr")
+	if want := "minidraw: cannot read the commands in nocmds.txt: "; code != 1 || stdout != "" || !strings.HasPrefix(stderr, want) {
+		t.Errorf("commands that are not there: exit %d, stdout %q, stderr %q; want exit 1 and %q", code, stdout, stderr, want)
+	}
+
+	// An empty script does nothing, and says nothing.
+	write("empty.txt", "\n# nothing to do\n")
+	if stdout, stderr, code = runProgramIn(t, dir, "-run", "empty.txt", "joined.mdr"); code != 0 || stdout != "" || stderr != "" {
+		t.Errorf("an empty script: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestRunCommandsBadArguments(t *testing.T) {
+	for _, tt := range []struct {
+		args    []string
+		mention string
+	}{
+		{[]string{"-run", "cmds.txt"}, "-run needs the drawing"},
+		{[]string{"-run", "cmds.txt", "a.mdr", "b.mdr"}, `unexpected argument "b.mdr"`},
+		{[]string{"-run", "cmds.txt", "-play", "", "a.mdr"}, "does not go with -play"},
+		{[]string{"-run", "cmds.txt", "-size", "80x24", "a.mdr"}, "does not go with -size"},
+		{[]string{"-run", "cmds.txt", "-cursor", "a.mdr"}, "does not go with -cursor"},
+		{[]string{"-run", "cmds.txt", "-canvas", "40x10", "a.mdr"}, "does not go with -canvas"},
+		{[]string{"-export", "txt", "-run", "cmds.txt", "a.mdr"}, "does not go with -run"},
+		{[]string{"-export", "txt", "-overwrite", "a.mdr"}, "does not go with -overwrite"},
+		{[]string{"-overwrite", "a.mdr"}, "-overwrite is for the commands of -run"},
+		{[]string{"-play", "", "-overwrite"}, "-overwrite is for the commands of -run"},
+		{[]string{"-run"}, "usage: minidraw"},
+	} {
+		stdout, stderr, code := runProgram(t, tt.args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, tt.mention) {
+			t.Errorf("minidraw %q: exit %d, stdout %q, stderr %q; want exit 2 and a message mentioning %q", tt.args, code, stdout, stderr, tt.mention)
+		}
+	}
+	if _, stderr, code := runProgram(t, "-h"); code != 0 || !strings.Contains(stderr, "minidraw -run COMMANDS [-overwrite] FILE") {
+		t.Errorf("minidraw -h: exit %d, stderr %q; want exit 0 and the usage of -run", code, stderr)
+	}
+}
+
+// :wq and Enter save and quit. A save that does not go through leaves the
+// editor open, with the reason in the status line.
+func TestColonWQWithAFileOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	const name = "joined.mdr"
+
+	// Saved, and the script ends there: the keys after it would have
+	// changed the drawing and saved it again.
+	stdout, stderr, code := runProgramIn(t, dir, "-size", "110x6", "-play", joined+":wq<Enter>s2w", name)
+	if want := " NORMAL  16,2  joined.mdr │ Saved joined.mdr: 3 shapes\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf("exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	if file, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(file) != joinedFile {
+		t.Fatalf("the file holds (%v):\n%s\nwant:\n%s", err, file, joinedFile)
+	}
+
+	// The folder of this one is not there, so the save fails. The editor
+	// says why and is still open: the keys after the command are played.
+	lost := filepath.Join("missing", "flow.mdr")
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x4", "-play", "tx<Esc>:wq<Enter>", lost)
+	if want := " NORMAL  0,0  flow.mdr* │ Not saved: " + lost + ": there is no folder missing\n"; code != 0 || stderr != "" || !strings.HasSuffix(stdout, want) {
+		t.Errorf("a save that fails: exit %d, stderr %q, stdout:\n%s\nwant the status line %q", code, stderr, stdout, want)
+	}
+	stdout, stderr, code = runProgramIn(t, dir, "-size", "110x4", "-play", "tx<Esc>:wq<Enter><Right*3>ty<Esc>", lost)
+	if want := "x  y\n\n\n NORMAL  3,0  flow.mdr* │ b box"; code != 0 || stderr != "" || !strings.HasPrefix(stdout, want) {
+		t.Errorf("keys after a save that fails: exit %d, stderr %q, stdout:\n%s\nwant it to start:\n%s", code, stderr, stdout, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing")); err == nil {
+		t.Error("the folder was made")
+	}
+}
+
 // Undo goes back past a save without touching the file, and then the
 // drawing has changes that are not in it. A drawing that was opened is
 // where undo stops.

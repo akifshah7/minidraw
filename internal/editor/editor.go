@@ -62,10 +62,12 @@ const (
 	Grid
 	// Spacing is typing the spacing of the grid.
 	Spacing
+	// Command is typing a command after a colon, as in vim.
+	Command
 )
 
 func (m Mode) String() string {
-	return [...]string{"NORMAL", "BOX", "LINE", "TEXT", "LABEL", "QUIT", "AREA", "MOVE", "RESIZE", "SAVE", "OPEN", "OPEN", "SAVE", "EXPORT", "EXPORT", "TIDY", "GRID", "GRID"}[m]
+	return [...]string{"NORMAL", "BOX", "LINE", "TEXT", "LABEL", "QUIT", "AREA", "MOVE", "RESIZE", "SAVE", "OPEN", "OPEN", "SAVE", "EXPORT", "EXPORT", "TIDY", "GRID", "GRID", "COMMAND"}[m]
 }
 
 // hints are the reminders shown in the status line for each mode, from the
@@ -281,8 +283,11 @@ type Editor struct {
 	// exp is the export that a name is being asked for, if one is.
 	exp export
 
-	msg  string // shown in the status line until the next key
-	quit bool
+	msg string // shown in the status line until the next key
+	// refused says that the message is that a command of the command
+	// line was not carried out, which a script of commands stops at.
+	refused bool
+	quit    bool
 }
 
 // New returns an editor for doc on a screen of w columns by h rows.
@@ -337,7 +342,7 @@ func (e *Editor) HandleKey(k input.Key) {
 		// not the rest of a click or a drag that began before the key.
 		e.held = held{}
 	}
-	e.msg = ""
+	e.msg, e.refused = "", false
 	if e.mode == Normal {
 		// A change that this key makes or begins is made to the drawing
 		// the history has for now, from where the editor is now.
@@ -384,7 +389,7 @@ func (e *Editor) modeKey(k input.Key) {
 		e.questionKey(k)
 	case ExportAs:
 		e.exportKey(k)
-	case SaveAs, OpenFile, ExportTo, Spacing:
+	case SaveAs, OpenFile, ExportTo, Spacing, Command:
 		e.promptKey(k)
 	}
 }
@@ -465,6 +470,8 @@ func (e *Editor) normalKey(k input.Key) {
 		e.save()
 	case k.Is('W', 0):
 		e.askName(SaveAs, e.file)
+	case k.Is(':', 0):
+		e.askName(Command, "")
 	case k.Is('o', 0), k.Is('o', input.Ctrl):
 		e.open()
 	case k.Is('E', 0):
@@ -630,7 +637,8 @@ func (e *Editor) viewSize() (w, h int) {
 
 // hasStatus reports whether the last row of the screen is the status line.
 // A screen of a single row has none, since seeing the cursor matters more,
-// except while a file name is typed, which happens in the status line.
+// except while a file name or a command is typed, which happens in the
+// status line.
 func (e *Editor) hasStatus() bool {
 	return e.h >= 2 || (e.h == 1 && e.asking())
 }
@@ -894,7 +902,7 @@ func (e *Editor) hints() []string {
 // first, then the file goes, then the reminder, then the position, and the
 // mode stays to the last. A message or a question matters more than where
 // the cursor is, so there the position and then the mode make way for it.
-// While a file name is typed the line is promptLine instead.
+// While a file name or a command is typed the line is promptLine instead.
 func (e *Editor) status() string {
 	c := e.caret()
 	name := e.mode.String()

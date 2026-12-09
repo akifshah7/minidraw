@@ -58,7 +58,7 @@ are covered by tests.
 - [ ] The random clicks and drags run from the list of seeds like the other tests of random cases (now: `TestRandomClicks` and `TestRandomMouseDrags` have one seed each)
 - [ ] Room under the race detector: the editor's tests take about 8 of the 10 minutes `go test` gives a package (now: more random rounds there would need `-timeout`)
 - [ ] Every count that such a test checks made by the test itself (now: some still depend on the seed. On the worst seed of the list the test with groups undoes 150 changes where it wants 100, the test of a step taken back sees 4 steps go further than asked where it wants 2, and random tidying keeps 40 straight lines straight by sliding where it wants 25)
-- [ ] The list of seeds run from one short command or as part of `go test ./...` (now: a long `-run` pattern from the README, about 8 minutes, with `-timeout 30m`)
+- [ ] The list of seeds run from one short command or as part of `go test ./...` (now: a long `go test -run` pattern from the README, about 8 minutes, with `-timeout 30m`)
 
 ## 4. Editing shapes
 
@@ -170,6 +170,17 @@ are covered by tests.
 - [x] A file that was saved, opened and saved again without a change is the same file, byte for byte
 - [x] Labels and text come back as they were typed, code point for code point: quotes, backslashes, line breaks, accents apart from their letters, wide characters
 - [x] Save from inside the editor (`w`, `Ctrl+S`), with the name typed in the status line if the drawing has none
+- [x] A command line in the status line, opened with `:` as in vim: `:w` and `Enter` save as `w` does, and the `Enter` is not left over for the shape under the cursor; `Esc`, or `Backspace` with nothing typed, leaves it
+- [x] `:q` and `Enter` quit as `q` does: at once when everything is saved, and with the same question when there are changes that are not (`y` quits, `w` saves first, any other key stays)
+- [x] `:wq` and `Enter` save and then quit; if the save does not go through (it fails, or is backed out of at the name or at the question about writing over a file) the editor stays open and says why
+- [x] `:q!` and `Enter` quit without asking: changes that are not saved are lost, and the file is as it was
+- [x] `:w NAME` and `Enter` save under that name, as `W` does with the name typed: the file is the drawing's file from then on, and a file that is there already and is not this drawing's is asked about first
+- [x] The commands of the `:` line run from the shell on a drawing or a description, with no screen: `minidraw -run COMMANDS FILE`, where COMMANDS is a text file with one command to a line (`-` for the standard input), with or without the colon; lines that begin with `#` are remarks. What each command did is printed, and the first that cannot be carried out stops the run with its line, the reason and exit status 1
+- [x] A command in such a file that would ask something is not carried out, since nobody is there to answer: `w` in a drawing with no file, `export` with no name, and any command that would write over a file that is there, unless `-overwrite` is given
+- [ ] A way to say for one command of a script that it may write over a file (now: `-overwrite` for all of them)
+- [ ] `find` in a script says where the shape is (now: that it was found, and how many shapes have the text)
+- [ ] The `:` line among the reminders of the status line (now: they name `w save` and `q quit`, and the commands are in the README and in `minidraw -h`)
+- [ ] More commands for the command line, such as `:x`, `:wq NAME` and `:e NAME` (now: `:w`, `:w NAME`, `:q`, `:q!`, `:wq`, `:export [txt|ascii] NAME` and `:find TEXT`; anything else is named in the status line and does nothing)
 - [x] Open another drawing from inside the editor (`o`, `Ctrl+O`)
 - [x] Unsaved-changes marker in the status line (`*` after the file's name); quit asks only when there are changes
 - [x] Opening another drawing asks first when there are changes; at both questions `w` saves and goes on
@@ -180,7 +191,7 @@ are covered by tests.
 - [ ] Autosave and recovery: unsaved work kept in a file beside the drawing as it is made, and offered back after a crash, a kill signal or a closed terminal (now: it is lost)
 - [ ] Notice that the file was changed on disk by something else while the drawing is still open here, and ask before saving over it (now: the next save replaces it without a question)
 - [ ] An unsaved-changes marker for a drawing that has no file yet (now: nothing shows; quitting still asks)
-- [ ] File names with double-width characters typed in the editor (now: such a file can only be named on the command line, and shows as `?`)
+- [ ] File names with double-width characters typed in the editor (now: such a file can only be named on the command line or in a file of commands for `-run`, and shows as `?`, in what `-run` prints as well)
 - [ ] File name completion with `Tab`, and a list of the drawings in a folder
 
 ## 7. Export
@@ -188,6 +199,8 @@ are covered by tests.
 - [x] Plain text, cropped to the drawing: the picture as it looks on the canvas (`E`, then `t`)
 - [x] Plain text with ASCII only for what the drawing is made of (`+`, `-`, `|`, and `>` `<` `^` `v` for arrow heads), for places that cannot show box-drawing characters (`E`, then `a`); what was typed is kept, and wide characters stay in line
 - [x] Export the selection only, drawn as a drawing of its own
+- [x] `:export NAME` in the editor's `:` line writes what `E`, `t` and the name write: the picture as it looks on the canvas, of the selection if there is one, with the same question before a file is replaced; `:export` alone asks for the name
+- [x] `:export ascii NAME` writes what `E`, `a` and the name write, the picture in ASCII; `:export txt NAME` is `:export NAME`, the kinds being the ones `-export` takes in the shell
 - [x] Export from the command line without opening the editor: `minidraw -export txt|ascii FILE [OUT]`, to a file or the standard output; a file that is not a whole drawing is refused with the line and the reason
 - [x] An export never replaces a file without asking, except one this drawing was exported to before, and never the drawing's own file
 - [ ] SVG export, from the editor and from the command line (`-export svg`)
@@ -270,4 +283,7 @@ are covered by tests.
 - [ ] Marks that take a cell of their own, as in Devanagari and Tamil (now: refused in text and labels)
 - [ ] Text written from right to left (now: shown in the order it is kept)
 - [ ] A way to say how the terminal measures emoji (now: measured as current terminals do; where a terminal differs, that emoji is drawn wrong and the rest of the row is kept in place)
-- [ ] Jump to a shape by searching its text
+- [x] Jump to a shape by searching its text: `:find gateway` puts the cursor on the first shape with that in its label, or in its text, and brings the shape into view. The first is the one highest up, then furthest left; capitals and small letters are the same, and a line break in a label is a space
+- [ ] Go on to the next shape that has it, and back (now: `:find` again goes to the same first one, and the status line says how many there are)
+- [ ] Characters two cells wide in the `:` line, so that a label in Japanese or with an emoji can be looked for (now: left out as they are typed, as in a file name; `find` in a file of commands for `-run` takes them)
+- [ ] `:find` takes a letter and its accent as the same letter however it was typed (now: `é` as one code point and as `e` with the accent after it are two different texts)

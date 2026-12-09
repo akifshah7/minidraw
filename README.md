@@ -9,6 +9,7 @@ So far it is a canvas to draw on: boxes with labels, lines and arrows that join 
     ./bin/minidraw network.mdr     # open that drawing, or start it if there is no such file yet
     ./bin/minidraw shop.txt        # open a diagram written as text, as a new drawing
     ./bin/minidraw -export txt network.mdr network.txt   # write it out as text, with no screen
+    ./bin/minidraw -run pictures.txt network.mdr         # run a file of : commands on it, with no screen
 
 ## Keys
 
@@ -45,6 +46,7 @@ So far it is a canvas to draw on: boxes with labels, lines and arrows that join 
 | `Esc` | Cancel the shape being placed, finish typing, or let go of the selection. |
 | `w` or `Ctrl+S` | Save the drawing to its file. If it has none yet, type a name and press `Enter`. |
 | `W` | Save under another name, which is the drawing's file from then on. The name starts as the one it has; `Ctrl+U` clears it. |
+| `:` | A command line at the bottom of the screen, as in vim: type the command and press `Enter`. `:w` saves, as `w` does, and `:w deploy.mdr` saves under that name, as `W` does: it asks before it writes over a file that is there already, and that file is the drawing's file from then on. `:q` quits, as `q` does, asking first if there are changes that are not saved. `:q!` quits without asking, and what was not saved is lost. `:wq` saves and then quits; if the drawing could not be saved, the editor stays open and the status line says why. `:export flow.txt` writes the drawing to that file as text, the picture that `E` and `t` write, and `:export ascii flow.txt` the one in ASCII that `E` and `a` write. `:find gateway` puts the cursor on the first shape that has `gateway` in its label or its text, the one highest up and then furthest left, and scrolls to it; capitals do not matter. Those are the commands so far; anything else is named in the status line and does nothing. `Esc` leaves the command line, and so does `Backspace` when nothing is typed. |
 | `o` or `Ctrl+O` | Open another drawing, or a diagram written as text: type its name and press `Enter`. Asks first if this one has changes that are not saved. |
 | `E` | Export the drawing as text, or the selection if there is one: `t` for text as it looks on screen or `a` for ASCII, then type the name of the file and press `Enter`. |
 | `q` or `Ctrl+C` | Quit. Asks first if there are changes that are not saved: `y` quits without them, `w` saves and then quits, any other key stays. |
@@ -331,6 +333,35 @@ A file name after the options opens that drawing first, and `w` in the script sa
     ./bin/minidraw -play 'b<Right*11><Down*4><Enter>API<Esc>w' api.mdr
     ./bin/minidraw -play '' api.mdr
 
+`-run` carries out the commands of the `:` line on a drawing, with no screen and no keys: the commands are in a text file, one to a line, written as they are typed after the colon.
+
+    $ cat pictures.txt
+    # the pictures for the README, and a copy
+    find gateway
+    export deploy.txt
+    export ascii deploy-ascii.txt
+    w backup.mdr
+
+    $ ./bin/minidraw -run pictures.txt deploy.mdr
+    Found "gateway": the first of 3, from the top
+    Exported to deploy.txt: 8 shapes
+    Exported to deploy-ascii.txt: 8 shapes, in ASCII
+    Saved backup.mdr: 8 shapes
+
+The commands are the ones of the editor: `w`, `w NAME`, `q`, `q!`, `wq`, `export NAME`, `export ascii NAME` and `find TEXT`. The colon may be written or left out, lines with nothing on them are passed over, and a line that begins with `#` is a remark. `-run -` reads the commands from the standard input. The file after the options is the drawing, or a diagram written as text, in which case `w NAME` is how the drawing made from it gets a file. It has to be there: `-run` does not begin a new drawing.
+
+Each command prints what the status line would say. The first one that cannot be carried out ends the run: minidraw says which line it was and why, and exits with status 1, so `find` can be used to check that a drawing has a box. The commands before it have been carried out. `q` and `wq` end the run where they stand, and so does the end of the file; nothing is saved that no command saved.
+
+Nobody is there to answer a question, so a command that would ask one is not carried out: `w` in a drawing that has no file, `export` with no name, and, since the editor asks before it writes over a file, any command that would write over one that is there. A file of commands that is run a second time stops there for that reason. `-overwrite` gives the answer beforehand, for all the commands:
+
+    $ ./bin/minidraw -run pictures.txt deploy.mdr
+    Found "gateway": the first of 3, from the top
+    minidraw: pictures.txt: line 3: Not exported: deploy.txt is already there, and a script cannot be asked whether to write over it. With -overwrite it is written over
+
+    $ ./bin/minidraw -run pictures.txt -overwrite deploy.mdr
+
+`w` alone, which writes the drawing to the file it was opened from, needs no `-overwrite`, and the drawing's own file is never exported over with or without it.
+
 Ordinary characters are typed; other keys are named in angle brackets, such as `<Up>`, `<S-Right>`, `<Enter>`, `<Esc>`, `<Del>`, `<Home>`, `<Right*12>` and `<Resize 100x30>`. The arrow head keys are written `<gt>` and `<lt>`, as in `l<Right*8><gt><Enter>`. A click of the mouse is `<Click 12,5>`: column 12, row 5 of the screen, counted from `0,0` in the top left corner. A drag is written as the terminal reports it, `<Press 12,5><Drag 13,5><Drag 14,6><Release 14,6>`. DESIGN.md has the full list.
 
 ## Export
@@ -380,7 +411,7 @@ The last name is the file to write, in place of what it held; without it, or wit
     $ ./bin/minidraw -export txt network.mdr network.txt
     minidraw: cannot open network.mdr: line 9: not written out in full: the file stops here, before its last line, "end"
 
-In the editor, `E` exports. With shapes selected it exports those, drawn as if they were the whole drawing, so a box exported without the line that ends on it has a plain border there; with nothing selected it exports everything. It asks for the kind, `t` or `a`, then for the name of the file, which starts as the drawing's name with `.txt` or, after the first time, as the name used last. A file that is already there is asked about before it is replaced, unless this drawing was exported to it before, and the drawing's own file is never exported over. The selection marks, the cursor and the highlight colour are the editor's and are not in the picture.
+In the editor, `E` exports, and so does `:export flow.txt`, which is `E`, `t` and that name in one line; `:export ascii flow.txt` is `E`, `a` and the name. The kind comes first, as after `-export` in the shell, and `txt` may be left out. Without a name, `:export` and `:export ascii` ask for one. A file that is itself called `ascii` or `txt` is written with `:export txt ascii`. With shapes selected it exports those, drawn as if they were the whole drawing, so a box exported without the line that ends on it has a plain border there; with nothing selected it exports everything. It asks for the kind, `t` or `a`, then for the name of the file, which starts as the drawing's name with `.txt` or, after the first time, as the name used last. A file that is already there is asked about before it is replaced, unless this drawing was exported to it before, and the drawing's own file is never exported over. The selection marks, the cursor and the highlight colour are the editor's and are not in the picture.
 
 ## Tests
 

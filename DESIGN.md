@@ -1447,6 +1447,11 @@ the file's name is in the status line.
 
 - `w` saves to the drawing's file, and asks for a name if it has none. `W`
   asks for a name starting from the one it has.
+- `:w` and Enter, typed in the command line (the mode COMMAND below), is
+  the same save as `w`, with the same questions, `:w NAME` the same as
+  `W` and the name, `:q` and Enter the same
+  quit as `q`, and `:wq` and `:q!` the same as `w` and `y` at the question
+  `q` asks.
 - A name is typed in the status line (the modes SAVE and OPEN below), with
   a caret that the arrow keys, Home and End move. It is used as it is
   typed; nothing is added to it.
@@ -1913,7 +1918,19 @@ old one once it is whole. OUT may not be the drawing itself, by whatever
 path it is named.
 
 In the editor `E` asks for the kind of text and then for a name, in the
-modes EXPORT below. The export goes through `Files`, like saving, so the
+modes EXPORT below. `:export NAME` in the command line is the same export
+with both answers given, `t` and the name (`exportAs`): it goes on from
+where the name was entered, so the question about a file that is there,
+the refusal of the drawing's own file and the selection are all as after
+`E`. With no name it goes on from where the kind was picked, and asks for
+one. `:export ascii NAME` gives the answer `a`. The kind is written as
+it is after `-export` in the shell, `txt` or `ascii` before the name, and
+`txt` is the one meant when neither is there. It is the first word after
+`export` if that word is one of the two, in small letters or capitals,
+since a kind typed as `ASCII` would otherwise quietly become the start of
+a file's name; everything after it is the name. So `ascii.txt` and `notes
+ascii.txt` are names, and a file called just `ascii` is `:export txt
+ascii`. The export goes through `Files`, like saving, so the
 tests export to memory. It differs from a save in three ways. It leaves
 the drawing's file, and whether it has changes, alone. A file that is
 there is asked about unless this drawing was exported to it before
@@ -1940,6 +1957,87 @@ line:
 | SAVE | `w` in a drawing with no file, `W` | characters are typed into the name, Enter saves, Esc cancels; arrows, Home and End move the caret, Ctrl+U clears up to it |
 | OPEN | `o` | the same, and Enter opens. With changes that are not saved it asks first: `y` goes on, `w` saves first |
 | EXPORT | `E` | `t` or `a` picks the kind of text and any other key cancels; then the name is typed as in SAVE, and Enter exports |
+| COMMAND | `:` | characters are typed into the command as into a name in SAVE, Enter runs it, Esc cancels, and so does Backspace with nothing typed. `w` saves as the `w` key does, or under the name that follows it as `W` does, `q` quits as the `q` key does, by way of QUIT if there are changes that are not saved, `q!` quits without asking, `wq` saves and then quits, and `export` and a name export as `E`, `t` and the name do, or as `E`, `a` and the name with `ascii` before the name, and `find` and part of a label put the cursor on the first shape that has it; nothing else is a command yet |
+
+The command line is there for the habit of typing `:w` and Enter. Before
+it, the colon was passed over and `w` saved, but the Enter was a key of its
+own: on a box or a text it began the typing of the label, and anywhere else
+it put `Nothing to edit here` where the message of the save had been, so
+the save looked as if it had not happened. Now the Enter belongs to the
+command. Nothing is done
+until it is pressed, and what is not a command is named in the status line
+and changes nothing, so that `:x` or `:e` typed by the same habit neither
+quits nor is run letter by letter as the keys of its name (`runCommand`).
+Colons and spaces in front of the command are passed over, as in vim.
+
+A command does what its key does and nothing of its own: `:w` calls the
+save that `w` calls and `:q` the quit that `q` calls (`askToQuit`), so the
+question about changes that are not saved is the one question, with the
+same answers, whichever way it was reached. The Enter that ran `:q` is
+used up by then; a second Enter at the question is any other key, and
+stays.
+
+`:wq` is `w` at that question without the question: a save with a quit to
+follow (`after`). The quit happens in one place, where the file has been
+written (`write`). Every way a save can end without that puts the quit off
+with it: an error from the disk, `Esc` at the name of a drawing that has
+none, anything but `y` at the question about writing over a file. The
+editor is then in NORMAL mode with the drawing and its changes, the status
+line says `Not saved` and why, and a save that goes through later is only
+a save.
+
+`:w` with a name after it is `W` with that name typed (`saveUnder`). The
+name is all that follows the `w`, as it is typed, with the spaces around it
+taken off and the ones inside it kept, like a name typed in SAVE. A file of
+that name that is there already is asked about in the same words, unless
+it is the file this drawing was read from or last written to, and the file
+is the drawing's file from then on. In vim the buffer keeps its name and
+the file named gets a copy; here there is one way of saving under a name,
+and a drawing that went on in the old file after `Saved staging.mdr` would
+have to show a `*` for changes that the status line had just called saved.
+
+`:find` and some text put the cursor on the first shape that has the text
+in what was typed into it (`find`). That is the label of a box and the
+content of a text: a text lying on a box is easily taken for its label,
+and someone looking for a word does not know which of the two it is in.
+Lines have nothing typed into them, and what a shape is, its number or
+its place is not looked in.
+
+- **The first** is the one highest up and, of those that begin in one
+  row, the one furthest left, by the top left corner of each. That is the
+  order they are read in on screen. The order they were drawn in, which
+  is the order of the file, is nothing the canvas shows, and it changes
+  when a shape is cut and pasted.
+- **What matches.** Capitals and small letters are the same. A line break
+  in a label is a space, since nothing on screen tells a row that was
+  begun with Enter from one the label was broken into to fit its box, so
+  `auth gateway` finds a box that shows `Auth` above `gateway` either
+  way. Nothing else is evened out: two spaces are not one, and a letter
+  typed with its accent as a second code point is not the letter that has
+  it built in.
+- **Where the cursor goes.** To the top left corner of the shape, as
+  after opening a drawing: on a box that is its border, where `s` takes
+  the box before anything inside it and `e` types into its label.
+  Nothing is selected, and what was selected stays so.
+- **The view** moves just far enough to show the whole shape with the
+  usual room beyond it (`bringIntoView`), and not at all if it is in view
+  already. A view that only followed the cursor would stop with the
+  corner at the edge of the screen and the label, which is what was
+  looked for, out of sight. Of a shape larger than the screen the part
+  the cursor is in shows. Where it ends up is the view the window comes
+  back to after it has been small (`home`).
+- **Nothing changes.** It is not a step for undo, and the drawing has no
+  more to save than it had.
+
+With several shapes that have the text the status line says how many,
+`Found "gateway": the first of 3, from the top`; with none it says so and
+the cursor stays. There is no way yet to go on to the second.
+
+`:q!` is `y` at that question without the question: it quits, and the
+changes that were not saved are gone. Nothing is written, so the file is
+as it was last saved, and a drawing that had no file has none. It is the
+one way to lose work that asks nothing, which is what the `!` is typed
+for; `q!` is taken as it stands and nothing near it is (`:q !`, `:q!!`).
 
 While typing, characters go straight into the shape, so it is drawn exactly as
 it will look; cancelling restores the old content.
@@ -2049,9 +2147,14 @@ the screen shows the part the caret is in. In names and messages a file name
 longer than 40 characters shows its end, and a character that does not take
 exactly one cell shows as `?`.
 
+A command is typed in the same way, after its colon: ` COMMAND │ Enter run
+Esc cancel │ :w`. The reminders and then the mode go as the screen narrows,
+and the colon stays in front of the command until there is no room for
+both.
+
 A screen of one row has no status line: the row shows the canvas, so the
-cursor can still be seen. Only while a file name is typed does the row show
-that instead.
+cursor can still be seen. Only while a file name or a command is typed does
+the row show that instead.
 
 ## Terminal
 
@@ -2130,6 +2233,53 @@ With a file name after the options the script starts on that drawing, and
 Editor tests that save and open use a `Files` that keeps the drawings in
 memory (`shelf`); the tests of `internal/file` and of the program itself
 use real files in a folder of their own.
+
+### Commands from the shell
+
+`minidraw -run COMMANDS FILE` carries out the commands of the command line
+on a drawing with no screen, no emulated terminal and no keys. The file is
+opened as the editor opens it, a description included, and each line of
+COMMANDS is given to `Editor.Command`, which does what typing the line
+after a colon and pressing Enter does (`runCommand`) and returns what the
+status line says then. `app.Commands` reads the lines, and `runCommands`
+in `main` opens the files and prints.
+
+- **One meaning.** The commands are not a second language beside the
+  editor's: a command added to the command line is there in a script, and
+  what it says there is what it says on screen. The lines do not go
+  through the prompt of the command line, so a script can name what the
+  prompt cannot take yet, a label in Japanese for `find`.
+- **Carried out or not.** The status line is a sentence for a person, and
+  a script has to know whether to go on. The messages that a command can
+  end in when it has not done what was asked are set with `refuse`
+  (`Not saved`, `Not exported`, `Not found`, `Not a command`, `Nothing to
+  export`), and `Command` returns those as errors. Nothing is read out of
+  the wording. The first such command ends the run with exit status 1,
+  the number of its line and the message; the commands before it have
+  been carried out, and that is not undone.
+- **Nobody to ask.** A command that leaves the editor in another mode
+  than NORMAL has asked something: the name for a drawing that has no
+  file, the name to export to, whether to write over a file, whether to
+  quit with changes. In a script it is taken back (`leaveFiles`) and is a
+  command that was not carried out, with a message that says what to
+  write instead (`unanswered`). A run can therefore not hang, and cannot
+  do what the editor would have asked about first.
+- **Writing over files.** That makes a script that writes a picture stop
+  the second time it is run, where `-export`, which names its one output
+  on the command line, writes over it. The other way round, a script
+  that wrote over whatever its lines name, a `w` with the wrong name in
+  it would replace another drawing without a word, where the same
+  command typed in the editor asks. So the safe answer is the one given
+  when nothing is said, and `-overwrite` says yes beforehand, to that
+  question alone and for all the lines. The drawing's own file is not
+  exported over with it either, and `w` alone needs no leave: the editor
+  does not ask about the file the drawing was read from.
+- **The file has to be there.** In the editor a name with no file begins
+  a new drawing. With `-run` it is an error: there is nothing in such a
+  drawing to run a command on, and the name is more likely mistyped.
+- **Remarks.** A line that begins with `#` is passed over, as in a
+  description. A `#` further on is part of the line, since it may be
+  part of a name or of what `find` looks for.
 
 A click is on a cell of the screen, counted from `0,0` in the top left
 corner like the cells of the canvas, which are the same cells until the
