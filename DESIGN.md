@@ -10,13 +10,15 @@ Each layer only knows about the ones above it in this table.
 
 | Package | Job |
 | --- | --- |
-| `internal/diagram` | The drawing: a `Document` (canvas size, shapes in drawing order) holding `Box`, `Line` and `Text`, the changes that can be made to them (move, resize, which one is at a cell), and a `Raster` that turns shapes into character cells. |
+| `internal/cells` | How text takes up cells: which code points make one character as it is seen (`Next`), whether it is one cell wide or two, and which text can be shown at all (`Check`). |
+| `internal/diagram` | The drawing: a `Document` (canvas size, shapes in drawing order) holding `Box`, `Line` and `Text`, the changes that can be made to them (move, resize, which one is at a cell), a `Raster` that turns shapes into character cells, the text a drawing is kept as in a file (`Encode`, `Decode`), and the picture of it in plain text (`PlainText`). |
+| `internal/file` | Files on disk: reads a drawing from a file and writes one, or the text of an export, so that the file is never left half-written. |
 | `internal/input` | Keys: the `Key` type, a `Decoder` from terminal bytes to keys, and the script notation used to drive the editor without a keyboard. |
 | `internal/term` | The screen: a `Screen` grid of styled cells, a `Painter` that writes the escape codes to bring a terminal in line with a `Screen`, and raw mode. |
 | `internal/vt` | A small terminal emulator. It reads what the painter writes and keeps the resulting screen, so the screen can be read back as text. |
-| `internal/editor` | The editor: cursor, scrolling, modes, what each key does. Takes `Key`s, returns a `Screen`. No terminal, no clock. |
+| `internal/editor` | The editor: cursor, scrolling, modes, what each key does, which file the drawing is kept in. Takes `Key`s, returns a `Screen`. No terminal, no clock; files through an interface (`Files`), which is the disk unless a test says otherwise. |
 | `internal/app` | Glue: `Session` (decoder + editor + painter, stepped by the caller), `Run` (the loop on a real terminal), `Headless` (the same on the emulator). |
-| `cmd/minidraw` | Flags, raw mode, signals. |
+| `cmd/minidraw` | Flags, the file to open, raw mode, signals, and `-export`, which needs none of the layers between `file` and here. |
 
 ## The drawing
 
@@ -30,10 +32,11 @@ Each layer only knows about the ones above it in this table.
   head and can be attached to a box (see Connectors). A `Text` is a position
   and its lines.
 - **IDs.** Every shape gets an ID that is never reused. A line names the
-  boxes its ends are attached to by ID.
-- **One character per cell.** Text and labels accept characters that are one
-  column wide. Double-width and combining characters are refused for now
-  rather than allowed to push the rest of a row out of line.
+  boxes its ends are attached to by ID. A file keeps the IDs, and a drawing
+  that was opened goes on counting from the highest one in it.
+- **Characters.** Text and labels are kept as they were typed, code point
+  for code point. A character takes one cell or two, and can be several
+  code points; see Characters and cells.
 
 ## How lines join
 
@@ -163,7 +166,8 @@ resize needs no code of its own to wrap the label again.
 - **Rows.** Each typed line is broken into rows no wider than the inside of
   the box, at the last space that leaves the row narrow enough. The spaces at
   a break are on neither row. A word wider than the box is broken where the
-  row is full.
+  row is full. Width is counted in cells, and a row is never broken inside
+  a character.
 - **Place.** Every row is centred across the box, with the spare cell on the
   right, and the rows as a block are centred between top and bottom.
 - **Cut.** If there are more rows than the box has, the first ones show and
@@ -203,6 +207,107 @@ the title is drawn over its top edge, so that row is best left free.
 
 Characters are put on in three rounds to keep the right ones readable: centred
 labels together with the lines, then titles, then free text on top.
+
+## Characters and cells
+
+A drawing is a grid of cells, and not every character is one cell. Package
+`cells` settles what a character is and how wide, and everything else asks
+it: the raster, the layout of labels, the caret, the screen, the painter and
+the terminal emulator.
+
+- **A character** is one code point with what is drawn in the same place:
+  accents and other marks that take no room (so `é` typed as `e` and an
+  accent is one character, the same as `é` in one code point), the vowels
+  and final consonants of Korean written in parts, the second half of a
+  flag, a skin tone, and the emoji joined to it by zero width joiners
+  (`cells.Next`). This is a small part of Unicode's rules for grapheme
+  clusters, written by hand because the standard library has none.
+- **Width** is one cell, or two for Chinese, Japanese and Korean, the
+  full-width forms and emoji, and for a symbol followed by the code point
+  that asks for it to be drawn as an emoji. The table is in `cells`; the
+  standard library has no width table either.
+- **Nothing is rewritten.** `e` with an accent after it is not turned into
+  `é`, nor the other way round. What was typed or was in the file is what
+  is saved, so a file comes back byte for byte.
+- **What is refused** (`cells.Check`): control characters, tabs included;
+  characters that show nothing or change the direction of the text; a mark
+  with no character before it to go on; and marks that take a cell of their
+  own, which the scripts of India are written with, because terminals do
+  not agree where such a mark goes. In the editor such a character is left
+  out as it is typed or pasted and the status line counts what was left
+  out. In a file it is an error, with the line and the character.
+
+**In the raster.** A cell holds a whole character: its first code point in
+`Ch` and the rest in `Rest`. A character two cells wide is in the left one
+(`Half` is `LeftHalf`) and the cell after it is its `RightHalf`, which has
+nothing of its own to show. Half a character is never shown:
+
+- A character written over one half takes the other half away, and what is
+  under it, a line say, shows there again (`wipe`).
+- A box that hides one half of a label's character hides the character.
+- A raster is a window on the canvas, and may end in the middle of a
+  character. It keeps one column more on either side than it was asked for,
+  so that what becomes of the half inside does not depend on where the
+  window ends. The half inside is drawn as a blank: at the edge of the
+  screen, a character two cells wide appears when there is room for both.
+
+**In a label.** Rows are filled, centred and cut by cells. The `…` that
+marks a cut stands in the place of a whole character, in its last cell if
+it is the first on the row, so the rest of the row does not move. A box
+with one cell to a row has no room for a character two cells wide: the
+label is cut there, the `…` stands for it, and nothing after it is drawn.
+A title does not give up its margin cell if that would leave such a
+character without room.
+
+**The caret** is a position between characters, never inside one. Left,
+Right, Backspace and Delete go by whole characters. An accent that is typed
+goes onto the character before the caret. Where what is typed joins what
+is there into one character, as a joiner between two emoji does, the caret
+ends up after that character (`cells.Snap`). Up and Down go to the
+character in the caret's column, whichever cell of it that is.
+
+A row that is full and has no space to break at ends where the next one
+starts, which is every row of Chinese or Japanese. `End`, and Up or Down
+to a shorter row, put the caret at the end of the row there, not at the
+start of the next, and the editor remembers that they did (`typing.eol`)
+until another key is pressed.
+
+**On the screen.** A `term.Cell` has the same `Ch` and `Rest`, and the
+right half of a character two cells wide has a `Ch` of 0. `Screen.Put`
+writes text by its cells and leaves a blank for a character that would be
+half off the screen; `Screen.Set` and `Put` blank the other half of
+anything they write over half of. The status line is laid out and cut in
+cells, since it quotes labels.
+
+**Terminals do not agree about emoji.** They agree about accents and about
+the writing of China, Japan and Korea (`cells.Certain`). An emoji made of
+several code points is one character two cells wide in a current terminal,
+and in an older one as many characters as it has parts; a symbol asked to be
+drawn as an emoji is two cells in one and one cell in the other. The editor
+measures as current terminals do, and the painter makes sure that a
+terminal that measures differently gets no more than that one character
+wrong:
+
+- Before such a character is written its cells are blanked, so that nothing
+  from the last frame shows beside a character drawn narrower.
+- After it the cursor is put where the next character belongs, instead of
+  being left where the terminal moved it.
+- The rest of the row is written again, in case the character was drawn
+  wider and ran over it.
+- The terminal is told not to go on to the next row at the end of one
+  (`ESC [ ? 7 l`, put back on the way out), so a character drawn too wide
+  at the end of a row stays in that row.
+
+`TestPainterOnATerminalThatMeasuresDifferently` paints random screens on an
+emulated terminal that measures every code point by itself
+(`vt.Terminal.PerCodePoint`), and
+`TestNastyLabelsOnATerminalThatMeasuresDifferently` runs the editor on one:
+every cell that is not part of an emoji shows exactly what was painted.
+
+Not handled: scripts written from right to left are accepted as they
+always were and shown in the order they are kept, which a terminal that
+reorders them will not agree with; and file names typed in the editor still
+take characters of one cell only.
 
 ## Snapping
 
@@ -587,6 +692,203 @@ selected along with lines are passed over. With nothing selected the keys
 take the line under the cursor. A new line has no heads unless the same keys
 were pressed while it was being placed.
 
+## Files
+
+### The format
+
+A drawing is a text file with a line for each shape, in the order the shapes
+are drawn:
+
+    minidraw 1
+    canvas 400x200
+
+    box 1 at 2,1 size 12x5 style double label "api"
+    box 2 at 24,1 size 10x5 style rounded label "db"
+    line 4 from 13,3 on box 1 via 18,3 18,2 to 24,2 on box 2 arrow
+    text 6 at 2,12 "flow: api reads db,\nthen fills the cache"
+    end
+
+    box   ID at X,Y size WxH [style NAME] [label "..."]
+    line  ID from X,Y [on box ID] [arrow] [via X,Y ...] to X,Y [on box ID] [arrow]
+    text  ID at X,Y "..."
+
+It is made to be read, and to change little when the drawing changes
+little, so that a file under version control shows what was done:
+
+- **One shape, one line.** Moving a box changes the line of the box and of
+  the lines attached to it, and nothing else. A label of several lines is
+  still on one line, with `\n` for the breaks; `\"` and `\\` are the only
+  other things a backslash is used for. Everything else in a label or a
+  text is written as it is, in UTF-8, with no code point changed for
+  another, so the file can be read and what was typed is what comes back.
+- **IDs are kept**, not counted up again at every save, or deleting the
+  first shape would change every line after it.
+- **Only what is not plain is written.** A single border, an empty label, an
+  end with no arrow and no box are what a shape has when its line says
+  nothing about them.
+- **One way to write a drawing.** The parts of a line come in one order and
+  `Encode` puts nothing in that depends on anything but the drawing, so the
+  same drawing is always the same bytes. That is also what makes a file
+  that was saved here, opened and saved again, come out unchanged.
+- **The first line** names the format and its version. A file with a higher
+  number is refused by name, as written by a newer minidraw.
+- **The last line is `end`.** A file that was being written when the machine
+  went down ends somewhere else, and is refused. Without that line a file
+  cut between two shapes would open as a smaller drawing with nothing to
+  show that half of it is missing.
+
+**What is attached** is written as the box alone: `on box 2`. The side the
+end is on, whether it meets that side from outside or from inside, and how
+far along it is all follow from where the end is and which way the line
+leaves it (`attachOn`), because an attached end is always on the border of
+its box, in the place its attachment gives, with the line leaving straight
+(`checkAttached` in the tests). Writing the side and the offset as well
+would only let a file say two things at once. An end that is on a side the
+line leaves straight away from is attached from outside; one on a side the
+line leaves across the box, from inside, like a divider.
+
+The cursor, the view, the selection and the clipboard are not part of the
+drawing and are not in the file.
+
+### Reading
+
+`Decode` gives back the drawing or an error, never part of a drawing. The
+error (`FormatError`) has the line it is about and says what was expected
+there and what was found. It checks, in this order:
+
+1. that the file is a minidraw drawing at all, and of a version this
+   program reads, so that some other file is not called a broken drawing;
+2. that it is whole, which is the `end` line;
+3. each line: its words, and that the shape could be a shape of this canvas
+   (a box at least 2 by 2, the parts of a line straight, everything on the
+   canvas, characters that fit a cell, each ID used once);
+4. the attachments, when every shape has been read, since a line may come
+   before its box: the box is there, is a box, and the end is on its border
+   with the line meeting it.
+
+Anything it does not know is an error: a word, a style, a kind of shape, a
+comment. To pass over it would be to lose it at the next save without a
+word. Blank lines, spaces and tabs between words or at the end of a line,
+Windows line ends and a byte order mark are let through, since editors put
+them there and they say nothing.
+
+`TestDecodeRefusesEveryCutFile` cuts a file at every byte, and
+`TestDecodeSurvivesDamage` changes, drops and swaps bytes and lines
+thousands of times: each result is refused, or is a valid drawing that
+saves and reads back the same. `FuzzDecode` checks the same of whatever
+`go test -fuzz` comes up with. In the other direction, the random drags of
+`TestRandomDrags` and the random keys of `TestRandomKeys` check at every
+step that the drawing they have made comes back from its file unchanged.
+
+### Writing
+
+`file.Disk.Write` writes the drawing to a new file in the same folder,
+makes sure it is on disk, and then renames it over the old file. The old
+file is whole until the moment the new one is, and a failure at any point
+leaves it as it was and takes the new file away again. The new file gets
+the permissions the old one had, or those of any new file. A name that is a
+link is followed, so the link stays a link.
+
+Before anything is written, what is about to be written is read back with
+`Decode` and compared. That can only fail through a mistake in the program,
+and then it is better to say `Not saved` over a good file than to replace
+it with one that will not open.
+
+### In the editor
+
+The editor knows the name of the drawing's file (`File`), and keeps the
+drawing as it was last saved or opened, in the form it has in a file.
+Whether there are changes to lose (`Modified`) is whether the drawing would
+be written differently now. Nothing counts changes, so no command has to
+remember to, and a change that is taken back, by `Esc` or by hand, leaves
+the drawing unmodified again. Encoding a drawing of sixty boxes and the
+lines between them takes about 0.1 ms, which is spent once a frame while
+the file's name is in the status line.
+
+- `w` saves to the drawing's file, and asks for a name if it has none. `W`
+  asks for a name starting from the one it has.
+- A name is typed in the status line (the modes SAVE and OPEN below), with
+  a caret that the arrow keys, Home and End move. It is used as it is
+  typed; nothing is added to it.
+- Saving over a file asks first, unless that file is the one this drawing
+  was read from or last written to (`onDisk`). So a new drawing named on
+  the command line asks too if a file has turned up under its name.
+- `q` and `o` ask first while the drawing is modified. `w` at either
+  question saves and then goes on, to quit or to the name of the file to
+  open; if the save fails, or is backed out of at the name or at the
+  overwrite question, nothing more happens.
+- Opening replaces the drawing only once the file has been read. A file
+  that is refused, or `Esc` at the name, leaves everything as it was, the
+  unsaved changes included.
+- Opening lets go of the selection and puts the cursor on the top left
+  corner of the drawing. The view starts at the corner of the canvas if the
+  whole drawing shows from there, as it did when the drawing was begun, and
+  at the drawing otherwise: a screen of blank canvas would look like an
+  empty file. The clipboard is kept, so shapes can be copied from one
+  drawing to another.
+
+A file named on the command line is opened before the screen is taken over,
+so a file that is refused leaves the reason in the shell and exit status 1.
+If there is no such file, the name is the one a new drawing will be saved
+under, and nothing is written until it is. `-canvas` sizes a new drawing; a
+file has its own canvas, and giving both is an error.
+
+## Export
+
+`diagram.PlainText` gives a picture of shapes as text. It is the raster
+written out, so the picture is what the screen shows by construction: the
+same joins, hidden parts, labels, titles and arrow heads. The editor's own
+marks are not in it, since they are put on the editor's raster and not on
+this one.
+
+- **Cropped.** The picture runs from the first row with something in it to
+  the last and starts at the first column with something in it. Lines have
+  no spaces at the end, and every line ends in a new line.
+- **ASCII.** A cell knows what is in it, not only which character that
+  makes: which way its lines go, whether they only cross, which way an
+  arrow head points. `Cell.ASCII` reads the same cell as `-`, `|`, `+` or
+  `>` `<` `^` `v`, so there is no table from box-drawing characters to
+  ASCII to keep up with the styles. Every style is the same three
+  characters. A label that is cut is marked `~` in place of `…`; the
+  layout is asked for that mark, so a `…` that someone typed is left
+  alone.
+- **What was typed is kept.** A character in a label or a text is the same
+  in both pictures. Changing `é` for `e` or `日` for `??` would be a guess
+  at what the reader can show, and a wrong one where the reason for ASCII
+  is a font with misaligned box-drawing characters. A character two cells
+  wide is one character in the text and two columns in the picture in
+  both, so the two pictures line up the same way
+  (`TestPlainTextKeepsWideCharactersInLine`).
+- **The selection** is exported as a drawing of its own: only those shapes
+  are drawn, in the order they are in. So nothing of the others shows, not
+  even a join where one of them met a selected box, and a container
+  exported without the boxes inside it has its label in the middle. The
+  other choice, cutting the selected shapes out of the picture of the
+  whole, leaves stubs of everything they touch.
+- **In bands.** A canvas can be 10000 by 10000 cells, and a raster of that
+  is some gigabytes. The picture is made a band of rows at a time, each as
+  wide as the shapes that reach into it, and rows that nothing reaches
+  into are not drawn at all. A raster is a window on the canvas that shows
+  the same whatever its edges (see Characters and cells), which is what
+  makes the bands add up to the whole (`TestPlainTextInBands`).
+
+`minidraw -export FORMAT FILE [OUT]` reads the drawing with `file.Disk`,
+makes the picture and writes it, without an editor, a screen or a
+terminal. It reads the file the way opening it does, so a file that is not
+a whole drawing gives the same error, and nothing is written. OUT is
+written the way a drawing is saved: a new file that takes the place of the
+old one once it is whole. OUT may not be the drawing itself, by whatever
+path it is named.
+
+In the editor `E` asks for the kind of text and then for a name, in the
+modes EXPORT below. The export goes through `Files`, like saving, so the
+tests export to memory. It differs from a save in three ways. It leaves
+the drawing's file, and whether it has changes, alone. A file that is
+there is asked about unless this drawing was exported to it before
+(`exported`), where a save goes by the file the drawing came from. And the
+drawing's own file is refused outright (`Files.Same`), since the drawing
+in memory would be the only copy left.
+
 ## The editor
 
 Keys mean different things in different modes, shown at the left of the status
@@ -600,7 +902,10 @@ line:
 | AREA | `v` | arrows move the far corner, Enter or `v` adds what is inside to the selection, Esc cancels |
 | MOVE | `m` | arrows move the selection, Enter or `m` finishes, Esc puts it back |
 | RESIZE | `r` | arrows move a corner or point, Tab takes the next one, Enter or `r` finishes, Esc puts it back |
-| QUIT | `q` with something drawn | `y` quits |
+| QUIT | `q` with changes that are not saved | `y` quits, `w` saves first, any other key stays |
+| SAVE | `w` in a drawing with no file, `W` | characters are typed into the name, Enter saves, Esc cancels; arrows, Home and End move the caret, Ctrl+U clears up to it |
+| OPEN | `o` | the same, and Enter opens. With changes that are not saved it asks first: `y` goes on, `w` saves first |
+| EXPORT | `E` | `t` or `a` picks the kind of text and any other key cancels; then the name is typed as in SAVE, and Enter exports |
 
 While typing, characters go straight into the shape, so it is drawn exactly as
 it will look; cancelling restores the old content.
@@ -614,7 +919,8 @@ be the one pressed by habit. Putting the old content back is Ctrl+C.
 The caret is a position in the typed characters. The arrow keys, Home and End
 (Ctrl+A and Ctrl+E where a keyboard has no such keys) move it; characters,
 new lines and pasted text go in where it is, Backspace takes out the
-character before it and Delete the one on it. Up and Down go to the row above
+character before it and Delete the one on it. A character is what is seen
+as one, whatever it is made of (see Characters and cells). Up and Down go to the row above
 or below, in the same column as far as that row reaches; from the first row
 Up goes to the start and from the last Down goes to the end. In a label the
 rows are the ones the label is broken into, so the caret moves through what
@@ -654,7 +960,9 @@ remembered view.
 
 The last row shows the mode, the position, and a reminder of the keys. After
 the position comes the size while a box is being placed or resized or an area
-marked, the distance while moving, and the number of shapes selected.
+marked, the distance while moving, and the number of shapes selected. After
+that comes the name of the drawing's file, if it has one, without its
+folder, and a `*` while the drawing has changes that are not in the file.
 
 When a label does not fit its box the line says so, with the part that is
 cut: `Label does not fit the box. Cut: "east region"`. It does at each key
@@ -667,12 +975,21 @@ narrow screen the line gives up what matters least first. Each mode has its
 reminder in several wordings, longest first, and the line uses the first that
 fits; then the reminder goes, then the position is squeezed and dropped, and
 the mode stays to the last. For example, in NORMAL mode `q quit` is still
-there at 22 columns. A message or the quit question is worth more than the
-position, so there the position and then the mode make way and the wording is
-cut last.
+there at 22 columns. The file's name is worth more than a longer reminder
+and less than the last one, so it goes just before `q quit` would. A message
+or a question is worth more than the position, so there the name, the
+position and then the mode make way and the wording is cut last.
+
+While a file name is typed, the line is the name with the terminal's cursor
+in it. What stands before it (the mode, `Enter save  Esc cancel`, `Save
+as:`) goes as the screen narrows or the name grows, and a name wider than
+the screen shows the part the caret is in. In names and messages a file name
+longer than 40 characters shows its end, and a character that does not take
+exactly one cell shows as `?`.
 
 A screen of one row has no status line: the row shows the canvas, so the
-cursor can still be seen.
+cursor can still be seen. Only while a file name is typed does the row show
+that instead.
 
 ## Terminal
 
@@ -681,7 +998,8 @@ cursor can still be seen.
   on SIGTERM/SIGHUP/SIGINT and on a panic.
 - Painting compares the new `Screen` with the last one and writes only the
   changed part of each row, in a single write. A change of size clears and
-  repaints everything.
+  repaints everything. A row with an emoji in the changed part is written
+  to its end (see Characters and cells).
 - The Esc key is the same byte that starts every arrow key. A lone Esc is held
   for 50 ms; if nothing follows, it was the key.
 - Pasted text is marked by the terminal (bracketed paste) and arrives as one
@@ -701,7 +1019,7 @@ angle brackets.
 
 In a test:
 
-    hl, _ := app.NewHeadless(diagram.New(400, 200), 80, 24)
+    hl, _ := app.NewHeadless(editor.New(diagram.New(400, 200), 80, 24))
     hl.Play("b<Right*11><Down*4><Enter>API<Esc>")
     hl.Screen()  // the 24 rows as text, status line last
     hl.Check()   // nil if the terminal shows exactly what the editor drew
@@ -712,11 +1030,22 @@ cannot show the cursor, so `-cursor` marks its cell with `█`:
     ./bin/minidraw -size 40x8 -play 'b<Right*11><Down*4><Enter>API<Esc>'
     ./bin/minidraw -size 40x8 -cursor -play '<Right*50><Down*9>'
 
+With a file name after the options the script starts on that drawing, and
+`w` in it saves, so a file can be made and looked at without a terminal.
+Editor tests that save and open use a `Files` that keeps the drawings in
+memory (`shelf`); the tests of `internal/file` and of the program itself
+use real files in a folder of their own.
+
 Nothing is bypassed on the way. Each scripted key is encoded as the bytes a
 terminal sends and decoded again, and the screen that is read back was rebuilt
 by the emulator from the escape codes the painter wrote. The editor tests call
 `Check` after every key, which is how stale characters left behind by a
 repaint get caught.
+
+The emulator measures characters with the same package `cells` as the
+editor, so it shows that the editor, the painter and the emulator agree
+with each other, not that a given terminal program agrees with them. What
+a terminal that disagrees does is tried with `PerCodePoint`.
 
 The parts that need a real terminal (raw mode, window size, the resize signal,
 restoring on exit) are tested in `cmd/minidraw/pty_linux_test.go`, which

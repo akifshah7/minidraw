@@ -6,18 +6,21 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	iofs "io/fs"
 	"os"
 	"syscall"
 
 	"minidraw/internal/app"
 	"minidraw/internal/diagram"
+	"minidraw/internal/editor"
+	"minidraw/internal/file"
 	"minidraw/internal/input"
 	"minidraw/internal/term"
 )
 
 const (
 	// maxSide keeps sizes typed on the command line within reason.
-	maxSide = 10000
+	maxSide = diagram.MaxSide
 
 	exitFailure = 1
 	exitUsage   = 2
@@ -34,10 +37,16 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 	play := fs.String("play", "", "run without a terminal: press the `KEYS` in this script, print the final screen as text, and exit")
 	size := fs.String("size", "80x24", "screen size for -play, as `WIDTHxHEIGHT`")
 	cursor := fs.Bool("cursor", false, "with -play, show the cell the cursor is on as █ in the printed screen")
+	export := fs.String("export", "", "write the drawing in FILE out as text and exit, without a screen: `FORMAT` is txt for the drawing as it looks on screen, or ascii for the same with + - | for borders and lines and > < ^ v for arrow heads")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: minidraw [-canvas WIDTHxHEIGHT]")
-		fmt.Fprintln(stderr, "       minidraw -play KEYS [-size WIDTHxHEIGHT] [-cursor] [-canvas WIDTHxHEIGHT]")
+		fmt.Fprintln(stderr, "usage: minidraw [-canvas WIDTHxHEIGHT] [FILE]")
+		fmt.Fprintln(stderr, "       minidraw -play KEYS [-size WIDTHxHEIGHT] [-cursor] [-canvas WIDTHxHEIGHT] [FILE]")
+		fmt.Fprintln(stderr, "       minidraw -export FORMAT FILE [OUT]")
 		fs.PrintDefaults()
+		fmt.Fprintln(stderr, "\nFILE is the drawing to open. If there is no such file yet, it is the name")
+		fmt.Fprintln(stderr, "that a new drawing is saved under.")
+		fmt.Fprintln(stderr, "\nWith -export, OUT is the file to write, in place of what it held. Without")
+		fmt.Fprintln(stderr, "OUT, or with - for it, the text goes to the standard output.")
 		fmt.Fprintln(stderr, "\nIn a -play script ordinary characters are typed as they stand and other keys")
 		fmt.Fprintln(stderr, "are named in angle brackets: <Right*12><S-Down><Enter><Esc><Resize 100x30>.")
 	}
@@ -51,23 +60,62 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 		fmt.Fprintf(stderr, "minidraw: "+format+"\n", a...)
 		return exitUsage
 	}
-	if fs.NArg() > 0 {
-		return usage("unexpected argument %q", fs.Arg(0))
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if given["export"] {
+		for _, other := range []string{"play", "size", "cursor", "canvas"} {
+			if given[other] {
+				return usage("-export writes a file and exits: it does not go with -%s", other)
+			}
+		}
+		return exportFile(*export, fs.Args(), stdout, stderr, usage)
 	}
+	if fs.NArg() > 1 {
+		return usage("unexpected argument %q: one file at a time, and options go before it", fs.Arg(1))
+	}
+	name := fs.Arg(0)
 	cw, ch, err := parseSize(*canvas)
 	if err != nil {
 		return usage("-canvas: %v", err)
 	}
-	doc := diagram.New(cw, ch)
+	playing, canvasGiven := given["play"], given["canvas"]
 
-	playing := false
-	fs.Visit(func(f *flag.Flag) { playing = playing || f.Name == "play" })
+	// The screen size comes first: where the view starts on a drawing that
+	// is opened depends on how much of it the screen shows.
+	w, h := 80, 24
 	if playing {
-		w, h, err := parseSize(*size)
-		if err != nil {
+		if w, h, err = parseSize(*size); err != nil {
 			return usage("-size: %v", err)
 		}
-		screen, err := playScript(doc, *play, w, h)
+	} else {
+		if !term.IsTerminal(stdin) || !term.IsTerminal(stdout) {
+			fmt.Fprintln(stderr, "minidraw: it is full-screen, so input and output must both be a terminal (use -play to run it without one)")
+			return exitFailure
+		}
+		if tw, th, ok := term.Size(stdout); ok {
+			w, h = tw, th
+		}
+	}
+
+	ed := editor.New(diagram.New(cw, ch), w, h)
+	if name != "" {
+		// A file that is there is opened or, if it is not a whole
+		// drawing, refused here, before the screen is taken over. It is
+		// never taken for an empty one.
+		switch err := ed.Open(name); {
+		case errors.Is(err, os.ErrNotExist):
+			ed.NewFile(name)
+		case err != nil:
+			fmt.Fprintf(stderr, "minidraw: cannot open %s: %v\n", name, err)
+			return exitFailure
+		case canvasGiven:
+			b := ed.Doc().Bounds()
+			return usage("-canvas is for a new drawing: %s has its own canvas, %dx%d", name, b.W, b.H)
+		}
+	}
+
+	if playing {
+		screen, err := playScript(ed, *play)
 		if err != nil {
 			return usage("-play: %v", err)
 		}
@@ -78,7 +126,7 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 		return 0
 	}
 
-	if err := interactive(doc, stdin, stdout); err != nil {
+	if err := interactive(ed, stdin, stdout); err != nil {
 		fmt.Fprintf(stderr, "minidraw: %v\n", err)
 		var stopped *app.StoppedError
 		if errors.As(err, &stopped) {
@@ -88,6 +136,53 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 			}
 		}
 		return exitFailure
+	}
+	return 0
+}
+
+// exportFile writes the drawing in the file args[0] as text, to the file
+// args[1] or to the standard output. It needs no terminal. A file that is
+// not a whole drawing is refused, and then nothing is written.
+func exportFile(format string, args []string, stdout, stderr *os.File, usage func(string, ...any) int) int {
+	if format != "txt" && format != "ascii" {
+		return usage("-export: %q is not a format (they are txt, for text as it looks on screen, and ascii)", format)
+	}
+	switch len(args) {
+	case 0:
+		return usage("-export needs the drawing to export: minidraw -export %s FILE [OUT]", format)
+	case 1, 2:
+	default:
+		return usage("unexpected argument %q: -export takes the drawing and one file to write", args[2])
+	}
+	name, out := args[0], ""
+	if len(args) == 2 && args[1] != "-" {
+		out = args[1]
+	}
+	var disk file.Disk
+	if out != "" && disk.Same(name, out) {
+		return usage("%s is the drawing itself: export it to another file", out)
+	}
+	doc, err := disk.Read(name)
+	if err != nil {
+		fmt.Fprintf(stderr, "minidraw: cannot open %s: %v\n", name, err)
+		return exitFailure
+	}
+	text := diagram.PlainText(doc.Shapes(), format == "ascii")
+	if out == "" {
+		out = "the standard output"
+		var pathErr *iofs.PathError
+		if _, err = io.WriteString(stdout, text); errors.As(err, &pathErr) {
+			err = pathErr.Err // what went wrong, without "write /dev/stdout"
+		}
+	} else {
+		err = disk.WriteText(out, []byte(text))
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "minidraw: cannot write %s: %v\n", out, err)
+		return exitFailure
+	}
+	if text == "" {
+		fmt.Fprintf(stderr, "minidraw: %s is a drawing with nothing in it, and so is the export\n", name)
 	}
 	return 0
 }
@@ -102,8 +197,8 @@ func parseSize(s string) (w, h int, err error) {
 
 // playScript runs the editor on an emulated terminal and returns its final
 // screen.
-func playScript(doc *diagram.Document, script string, w, h int) (*term.Screen, error) {
-	hl, err := app.NewHeadless(doc, w, h)
+func playScript(ed *editor.Editor, script string) (*term.Screen, error) {
+	hl, err := app.NewHeadless(ed)
 	if err != nil {
 		return nil, err
 	}
@@ -115,10 +210,7 @@ func playScript(doc *diagram.Document, script string, w, h int) (*term.Screen, e
 
 // interactive runs the editor on the terminal the program was started in.
 // It returns nil when the user quits.
-func interactive(doc *diagram.Document, stdin, stdout *os.File) error {
-	if !term.IsTerminal(stdin) || !term.IsTerminal(stdout) {
-		return errors.New("it is full-screen, so input and output must both be a terminal (use -play to run it without one)")
-	}
+func interactive(ed *editor.Editor, stdin, stdout *os.File) error {
 	state, err := term.MakeRaw(stdin)
 	if err != nil {
 		return err
@@ -132,7 +224,7 @@ func interactive(doc *diagram.Document, stdin, stdout *os.File) error {
 	stop := make(chan os.Signal, 1)
 	term.NotifyStop(stop)
 
-	return app.Run(doc, app.Host{
+	return app.Run(ed, app.Host{
 		In:  stdin,
 		Out: stdout,
 		Size: func() (int, int) {

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"minidraw/internal/cells"
 	"minidraw/internal/term"
 )
 
@@ -33,6 +34,21 @@ func TestPrintingAndCursor(t *testing.T) {
 		{"erase display", "abcde\r\nfgh\x1b[2J", text("", "", ""), 3, 1},
 		{"erase below", "abcde\r\nfgh\x1b[1;2H\x1b[J", text("a", "", ""), 1, 0},
 		{"multi-byte characters take one cell each", "─│é", text("─│é", "", ""), 3, 0},
+		{"a wide character takes two cells", "a日b", text("a日b", "", ""), 4, 0},
+		{"an accent goes on the letter before it", "e\u0301x", text("e\u0301x", "", ""), 2, 0},
+		{"an accent with no letter is dropped", "\x1b[1;2H\u0301x", text(" x", "", ""), 2, 0},
+		{"a wide character does not start in the last cell", "abcd日", text("abcd", "日", ""), 2, 1},
+		{"a wide character fills the row", "abc日", text("abc日", "", ""), 4, 0},
+		{"a symbol asked for as an emoji grows to two cells", "\u2764\ufe0fx", text("\u2764\ufe0fx", "", ""), 3, 0},
+		{"emoji joined into one take two cells", "👩\u200d💻x", text("👩\u200d💻x", "", ""), 3, 0},
+		{"a flag takes two cells", "🇯🇵🇫🇷", text("🇯🇵🇫🇷", "", ""), 4, 0},
+		{"writing over the right half blanks the left", "日\x1b[1;2Hx", text(" x", "", ""), 2, 0},
+		{"writing over the left half blanks the right", "日b\x1b[1;1Hx", text("x b", "", ""), 1, 0},
+		{"erasing from the middle of a character", "a日b\x1b[1;3H\x1b[K", text("a", "", ""), 2, 0},
+		{"erasing up to the middle of a character", "a日b\x1b[1;2H\x1b[1K", text("   b", "", ""), 1, 0},
+		{"with wrapping off the row does not run on", "\x1b[?7labcdefg", text("abcdg", "", ""), 4, 0},
+		{"with wrapping off a wide character stays in the row", "\x1b[?7labcd日", text("abc日", "", ""), 4, 0},
+		{"wrapping can be put back on", "\x1b[?7l\x1b[?7habcdef", text("abcde", "f", ""), 1, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -77,6 +93,12 @@ func TestStylesAndModes(t *testing.T) {
 		t.Fatalf("fresh terminal: cursor shown %v, alt screen %v, bracketed paste %v", s.CursorShown, vt.AltScreen(), vt.BracketedPaste)
 	}
 	vt.Write([]byte("\x1b[?25l\x1b[?1049h\x1b[?2004h"))
+	if vt.Write([]byte("\x1b[?7l")); !vt.NoWrap {
+		t.Error("rows still run on after ESC [ ? 7 l")
+	}
+	if vt.Write([]byte("\x1b[?7h")); vt.NoWrap {
+		t.Error("rows do not run on after ESC [ ? 7 h")
+	}
 	if s := vt.Screen(); s.CursorShown || !vt.AltScreen() || !vt.BracketedPaste {
 		t.Errorf("after setting modes: cursor shown %v, alt screen %v, bracketed paste %v", s.CursorShown, vt.AltScreen(), vt.BracketedPaste)
 	}
@@ -122,6 +144,12 @@ func TestResizeKeepsTopLeft(t *testing.T) {
 	}
 }
 
+// awkward are characters of two cells and of several code points: with an
+// accent, wide, emoji in one part and in several, a flag, a keycap.
+var awkward = []string{
+	"e\u0301", "日", "한", "日本", "a日", "🚀", "\u2764\ufe0f", "👩\u200d💻", "👍\U0001F3FD", "🇯🇵", "1\ufe0f\u20e3",
+}
+
 // The painter and the emulator check each other: whatever sequence of
 // screens is painted, at whatever sizes, the emulator ends up showing each
 // one exactly.
@@ -130,7 +158,7 @@ func TestPainterKeepsTerminalInStep(t *testing.T) {
 	runes := []rune(" ab─│┼é░")
 	styles := []term.Style{0, 0, 0, term.Bold, term.Dim, term.Reverse, term.Accent | term.Bold}
 
-	for round := 0; round < 100; round++ {
+	for round := 0; round < 300; round++ {
 		w, h := 1+rng.Intn(12), 1+rng.Intn(6)
 		vt := New(w, h)
 		p := term.NewPainter(vt)
@@ -145,6 +173,10 @@ func TestPainterKeepsTerminalInStep(t *testing.T) {
 			}
 			// Mostly small changes, as an editor makes, sometimes none.
 			for i := rng.Intn(4) * rng.Intn(4); i > 0; i-- {
+				if rng.Intn(3) == 0 {
+					next.Put(rng.Intn(w+2)-1, rng.Intn(h), awkward[rng.Intn(len(awkward))], styles[rng.Intn(len(styles))])
+					continue
+				}
 				next.Set(rng.Intn(w), rng.Intn(h), runes[rng.Intn(len(runes))], styles[rng.Intn(len(styles))])
 			}
 			next.CursorShown = rng.Intn(5) > 0
@@ -170,5 +202,100 @@ func TestPainterKeepsTerminalInStep(t *testing.T) {
 				t.Fatalf("round %d frame %d: painter wrote %q, which the emulator does not know", round, frame, vt.Unhandled)
 			}
 		}
+	}
+}
+
+// A terminal that measures every code point by itself draws emoji made of
+// several as several, and does not widen a symbol asked for as an emoji.
+func TestPerCodePoint(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+		cx   int
+	}{
+		{"an accent still goes on its letter", "e\u0301x", "e\u0301x", 2},
+		{"a wide character is still two cells", "日x", "日x", 3},
+		{"a symbol asked for as an emoji stays one cell", "\u2764\ufe0fx", "\u2764\ufe0fx", 2},
+		{"emoji joined into one are drawn apart", "👩\u200d💻x", "👩\u200d💻x", 5},
+		{"a flag is two characters", "🇯🇵x", "🇯🇵x", 5},
+		{"a skin tone is a character", "👍\U0001F3FDx", "👍\U0001F3FDx", 5},
+	}
+	for _, tt := range tests {
+		vt := New(8, 1)
+		vt.PerCodePoint = true
+		vt.Write([]byte(tt.in))
+		if got := vt.Text(); got != tt.want+"\n" {
+			t.Errorf("%s: screen %q, want %q", tt.name, got, tt.want)
+		}
+		if s := vt.Screen(); s.CursorX != tt.cx {
+			t.Errorf("%s: cursor at column %d, want %d", tt.name, s.CursorX, tt.cx)
+		}
+	}
+}
+
+// On a terminal that measures emoji differently, an emoji may not look
+// right, but nothing else is put out of place by it: every cell that is
+// not part of such a character shows what was painted, whatever was
+// painted before, and the cursor is where it was put. The cells of the
+// emoji show some of it or nothing, never what was there before.
+func TestPainterOnATerminalThatMeasuresDifferently(t *testing.T) {
+	rng := rand.New(rand.NewSource(8))
+	runes := []rune(" ab─│┼é░")
+	uncertain, frames := 0, 0
+	for round := 0; round < 300; round++ {
+		w, h := 2+rng.Intn(12), 1+rng.Intn(5)
+		vt := New(w, h)
+		vt.PerCodePoint = true
+		vt.Write([]byte(term.Enter))
+		p := term.NewPainter(vt)
+		screen := term.NewScreen(w, h)
+		for frame := 0; frame < 30; frame++ {
+			next := term.NewScreen(w, h)
+			copy(next.Cells, screen.Cells)
+			for i := rng.Intn(4) * rng.Intn(4); i > 0; i-- {
+				if rng.Intn(3) == 0 {
+					next.Put(rng.Intn(w+2)-1, rng.Intn(h), awkward[rng.Intn(len(awkward))], 0)
+					continue
+				}
+				next.Set(rng.Intn(w), rng.Intn(h), runes[rng.Intn(len(runes))], 0)
+			}
+			next.CursorShown, next.CursorX, next.CursorY = true, rng.Intn(w), rng.Intn(h)
+			screen = next
+			if err := p.Paint(screen); err != nil {
+				t.Fatal(err)
+			}
+			frames++
+			got := vt.Screen()
+			for i, want := range screen.Cells {
+				c := want
+				if c.Ch == 0 {
+					c = screen.Cells[i-1] // the right half goes by its character
+				}
+				if !cells.Certain([]rune(c.Text())) {
+					uncertain++
+					for _, r := range got.Cells[i].Text() {
+						if r != ' ' && !strings.ContainsRune(c.Text(), r) {
+							t.Fatalf("round %d frame %d: cell %d,%d shows %+v, left over under %q\nscreen:\n%spainted:\n%s",
+								round, frame, i%w, i/w, got.Cells[i], c.Text(), got.Text(), screen.Text())
+						}
+					}
+					continue
+				}
+				if got.Cells[i] != want {
+					t.Fatalf("round %d frame %d: cell %d,%d shows %+v, painted %+v\nscreen:\n%spainted:\n%s",
+						round, frame, i%w, i/w, got.Cells[i], want, got.Text(), screen.Text())
+				}
+			}
+			if got.CursorX != screen.CursorX || got.CursorY != screen.CursorY {
+				t.Fatalf("round %d frame %d: cursor at %d,%d, painted %d,%d", round, frame, got.CursorX, got.CursorY, screen.CursorX, screen.CursorY)
+			}
+			if len(vt.Unhandled) > 0 {
+				t.Fatalf("round %d frame %d: painter wrote %q, which the emulator does not know", round, frame, vt.Unhandled)
+			}
+		}
+	}
+	if uncertain < frames {
+		t.Errorf("%d cells of emoji in %d frames, so those were hardly tried", uncertain, frames)
 	}
 }

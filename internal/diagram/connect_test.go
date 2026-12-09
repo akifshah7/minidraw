@@ -1013,8 +1013,9 @@ func state(d *Document) string {
 }
 
 // Random boxes joined by random lines, dragged about at random: the lines
-// stay lines on the canvas, attached where they say they are; going back
-// the way it came leaves a drag where it was; Cancel undoes all of it.
+// stay lines on the canvas, attached where they say they are, and a file
+// gives the drawing back as it is; going back the way it came leaves a drag
+// where it was; Cancel undoes all of it.
 func TestRandomDrags(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
 	sides := []Dir{North, East, South, West}
@@ -1057,6 +1058,9 @@ func TestRandomDrags(t *testing.T) {
 		if err := checkAttached(d); err != nil {
 			t.Fatalf("round %d, at the start: %v", round, err)
 		}
+		if err := checkSaved(d); err != nil {
+			t.Fatalf("round %d, at the start: %v", round, err)
+		}
 
 		for drag := 0; drag < 6; drag++ {
 			var shapes []Shape
@@ -1094,6 +1098,11 @@ func TestRandomDrags(t *testing.T) {
 				}
 				here := state(d)
 				if err := checkAttached(d); err != nil {
+					t.Fatalf("round %d: %v\nbefore the drag:\n%s", round, err, before)
+				}
+				// Half way through a drag included, the drawing is one
+				// that a file gives back as it is.
+				if err := checkSaved(d); err != nil {
 					t.Fatalf("round %d: %v\nbefore the drag:\n%s", round, err, before)
 				}
 				if err := checkJoins(d); err != nil {

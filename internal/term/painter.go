@@ -4,15 +4,20 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+
+	"minidraw/internal/cells"
 )
 
 // Escape codes written when the editor takes over the terminal and when it
 // gives it back. Enter switches to the alternate screen, so the shell's
 // contents come back untouched on Leave, and asks for pasted text to be
-// marked so it is not mistaken for typed commands.
+// marked so it is not mistaken for typed commands. It also stops the
+// terminal going on to the next row at the end of one: every row is
+// written to where it belongs, and a character that the terminal takes for
+// wider than the editor does (see Paint) must not spill into the row below.
 const (
-	Enter = "\x1b[?1049h\x1b[?2004h\x1b[2J\x1b[H"
-	Leave = "\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l"
+	Enter = "\x1b[?1049h\x1b[?2004h\x1b[?7l\x1b[2J\x1b[H"
+	Leave = "\x1b[0m\x1b[?7h\x1b[?2004l\x1b[?25h\x1b[?1049l"
 )
 
 // Painter brings a terminal in line with a Screen, writing only the parts
@@ -28,6 +33,13 @@ func NewPainter(out io.Writer) *Painter { return &Painter{out: out} }
 
 // Paint makes the terminal show s. Each call is a single write, so the
 // terminal never shows a half-drawn frame.
+//
+// Terminals do not agree on how many cells an emoji takes (cells.Certain).
+// So that one which measures differently gets no more than that character
+// wrong, such a character is written on its own: its cells are blanked
+// first, the cursor is put where the next character belongs instead of
+// being left where the terminal moved it, and the rest of the row is
+// written again in case the character ran over it.
 func (p *Painter) Paint(s *Screen) error {
 	b := &p.buf
 	b.Reset()
@@ -54,14 +66,40 @@ func (p *Painter) Paint(s *Screen) error {
 		if first < 0 {
 			continue
 		}
-		fmt.Fprintf(b, "\x1b[%d;%dH", y+1, first+1)
-		style := Style(0)
 		for _, c := range row[first : last+1] {
+			if !certain(c) {
+				last = len(row) - 1
+				break
+			}
+		}
+		moveTo := func(x int) { fmt.Fprintf(b, "\x1b[%d;%dH", y+1, x+1) }
+		moveTo(first)
+		style := Style(0)
+		for x := first; x <= last; x++ {
+			c := row[x]
+			if c.Ch == 0 {
+				continue // shown by the cell before
+			}
 			if c.Style != style {
 				style = c.Style
 				writeStyle(b, style)
 			}
+			if certain(c) {
+				b.WriteRune(c.Ch)
+				b.WriteString(c.Rest)
+				continue
+			}
+			next := x + 1
+			if next < len(row) && row[next].Ch == 0 {
+				next++
+				b.WriteString("  ")
+				moveTo(x)
+			}
 			b.WriteRune(c.Ch)
+			b.WriteString(c.Rest)
+			if next <= last {
+				moveTo(next)
+			}
 		}
 		if style != 0 {
 			writeStyle(b, 0)
@@ -74,6 +112,15 @@ func (p *Painter) Paint(s *Screen) error {
 	p.prev = s
 	_, err := p.out.Write(b.Bytes())
 	return err
+}
+
+// certain reports whether every terminal takes the character in c to be
+// as wide as the screen has it.
+func certain(c Cell) bool {
+	if c.Rest == "" && c.Ch < 0x2000 {
+		return true
+	}
+	return cells.Certain([]rune(c.Text()))
 }
 
 func writeStyle(b *bytes.Buffer, s Style) {

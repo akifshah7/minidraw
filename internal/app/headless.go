@@ -3,7 +3,7 @@ package app
 import (
 	"fmt"
 
-	"minidraw/internal/diagram"
+	"minidraw/internal/editor"
 	"minidraw/internal/input"
 	"minidraw/internal/vt"
 )
@@ -19,11 +19,11 @@ type Headless struct {
 	Term *vt.Terminal
 }
 
-// NewHeadless starts the editor for doc on an emulated terminal of w columns
-// by h rows.
-func NewHeadless(doc *diagram.Document, w, h int) (*Headless, error) {
-	t := vt.New(w, h)
-	hl := &Headless{Session: NewSession(doc, t, w, h), Term: t}
+// NewHeadless starts the editor on an emulated terminal of the size the
+// editor was made for.
+func NewHeadless(ed *editor.Editor) (*Headless, error) {
+	t := vt.New(ed.Size())
+	hl := &Headless{Session: NewSession(ed, t), Term: t}
 	return hl, hl.Start()
 }
 
@@ -78,7 +78,7 @@ func (hl *Headless) Check() error {
 	for y := 0; y < want.H; y++ {
 		for x := 0; x < want.W; x++ {
 			if w, g := want.At(x, y), got.At(x, y); w != g {
-				return fmt.Errorf("cell %d,%d shows %q (style %d), editor drew %q (style %d)", x, y, g.Ch, g.Style, w.Ch, w.Style)
+				return fmt.Errorf("cell %d,%d shows %q (style %d), editor drew %q (style %d)", x, y, g.Text(), g.Style, w.Text(), w.Style)
 			}
 		}
 	}

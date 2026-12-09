@@ -5,6 +5,8 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+
+	"minidraw/internal/cells"
 )
 
 // rowTexts returns the rows of a layout as text, joined with "|".
@@ -56,13 +58,37 @@ func randomLabel(rng *rand.Rand) string {
 	return string(rs)
 }
 
-// Whatever the text and the width: no row is wider than the width or ends
-// in a space, the rows come in order, and what is on no row is nothing but
-// the spaces and line breaks the text was broken at.
+// awkwardLabel returns a label that also has characters two cells wide and
+// characters of several code points: accents typed after their letters,
+// emoji joined into one, flags.
+func awkwardLabel(rng *rand.Rand) string {
+	parts := []string{
+		"a", "b", "c", " ", " ", " ", "\n", "é", "e\u0301", "o\u0308\u0301", "日", "本", "語", "한",
+		"🚀", "\u2764\ufe0f", "👩\u200d💻", "👍\U0001F3FD", "\U0001F1EF\U0001F1F5",
+	}
+	var sb strings.Builder
+	for n := rng.Intn(24); n > 0; n-- {
+		sb.WriteString(parts[rng.Intn(len(parts))])
+	}
+	return sb.String()
+}
+
+// someLabel is randomLabel half the time and awkwardLabel the rest.
+func someLabel(rng *rand.Rand) string {
+	if rng.Intn(2) == 0 {
+		return randomLabel(rng)
+	}
+	return awkwardLabel(rng)
+}
+
+// Whatever the text and the width: no row is wider than the width, unless
+// it is a single character that is, or ends in a space, no character is
+// split between rows, the rows come in order, and what is on no row is
+// nothing but the spaces and line breaks the text was broken at.
 func TestWrapLosesNothing(t *testing.T) {
 	rng := rand.New(rand.NewSource(5))
-	for i := 0; i < 5000; i++ {
-		label, width := randomLabel(rng), 1+rng.Intn(9)
+	for i := 0; i < 10000; i++ {
+		label, width := someLabel(rng), 1+rng.Intn(9)
 		text := []rune(label)
 		rows := wrap(text, width)
 		if len(rows) != 0 && rows[0].Start != 0 && strings.TrimSpace(label[:rows[0].Start]) != "" {
@@ -73,8 +99,11 @@ func TestWrapLosesNothing(t *testing.T) {
 			if r.Start < at || r.End < r.Start || r.End > len(text) {
 				t.Fatalf("wrap(%q, %d): row %d is [%d,%d) after %d", label, width, n, r.Start, r.End, at)
 			}
-			if r.End-r.Start > width {
-				t.Fatalf("wrap(%q, %d): row %d is %d wide", label, width, n, r.End-r.Start)
+			if w := cells.Width(text[r.Start:r.End]); w > width && cells.After(text, r.Start) != r.End {
+				t.Fatalf("wrap(%q, %d): row %d is %d wide", label, width, n, w)
+			}
+			if cells.Snap(text, r.Start) != r.Start || cells.Snap(text, r.End) != r.End {
+				t.Fatalf("wrap(%q, %d): row %d, [%d,%d), splits a character", label, width, n, r.Start, r.End)
 			}
 			if r.End > r.Start && text[r.End-1] == ' ' {
 				t.Fatalf("wrap(%q, %d): row %d ends in a space", label, width, n)
@@ -220,8 +249,8 @@ func TestLabelScrolled(t *testing.T) {
 func TestLabelStaysInsideItsBox(t *testing.T) {
 	rng := rand.New(rand.NewSource(9))
 	squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
-	for i := 0; i < 5000; i++ {
-		b := &Box{Rect: Rect{X: rng.Intn(4), Y: rng.Intn(4), W: 2 + rng.Intn(9), H: 2 + rng.Intn(6)}, Label: randomLabel(rng)}
+	for i := 0; i < 10000; i++ {
+		b := &Box{Rect: Rect{X: rng.Intn(4), Y: rng.Intn(4), W: 2 + rng.Intn(9), H: 2 + rng.Intn(6)}, Label: someLabel(rng)}
 		titleRows, top := max(rng.Intn(6)-2, 0), max(rng.Intn(8)-3, 0)
 		in := b.Interior()
 		l := b.LabelLayout(titleRows, top)
@@ -234,7 +263,7 @@ func TestLabelStaysInsideItsBox(t *testing.T) {
 			t.Fatalf("%s, title rows %d: %d rows drawn", what(), titleRows, len(placed))
 		}
 		for n, p := range placed {
-			w := len([]rune(p.Text))
+			w := cells.StringWidth(p.Text)
 			if w > 0 && !in.ContainsRect(Rect{X: p.At.X, Y: p.At.Y, W: w, H: 1}) {
 				t.Fatalf("%s, from row %d: %q drawn at %v", what(), top, p.Text, p.At)
 			}

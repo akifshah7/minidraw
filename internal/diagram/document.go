@@ -118,8 +118,8 @@ func (d *Document) AddText(at Point, content string) (*Text, error) {
 	return t, nil
 }
 
-// CheckText reports whether content placed at at is made of single-cell
-// characters and stays on the canvas.
+// CheckText reports whether content placed at at is made of characters
+// that can be shown and stays on the canvas.
 func (d *Document) CheckText(at Point, content string) error {
 	if err := CheckContent(content); err != nil {
 		return err

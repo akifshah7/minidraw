@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -186,7 +187,7 @@ func (tm *terminal) waitForExit() int {
 	}
 	// The last of its output may still be on the way to the emulator.
 	tm.waitFor("the shell's screen to come back", func(s *vt.Terminal) bool {
-		return !s.AltScreen() && s.Screen().CursorShown && !s.BracketedPaste
+		return !s.AltScreen() && s.Screen().CursorShown && !s.BracketedPaste && !s.NoWrap
 	})
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
@@ -210,14 +211,20 @@ func TestOnARealTerminal(t *testing.T) {
 		t.Error("terminal is not in raw mode while the editor runs")
 	}
 	tm.mu.Lock()
-	alt, paste := tm.screen.AltScreen(), tm.screen.BracketedPaste
+	alt, paste, noWrap := tm.screen.AltScreen(), tm.screen.BracketedPaste, tm.screen.NoWrap
 	tm.mu.Unlock()
-	if !alt || !paste {
-		t.Errorf("alternate screen %v, bracketed paste %v; want both on", alt, paste)
+	if !alt || !paste || !noWrap {
+		t.Errorf("alternate screen %v, bracketed paste %v, rows kept apart %v; want all on", alt, paste, noWrap)
 	}
 
-	// A box: b, Shift-Right, two Downs, Enter, a label, Esc.
-	tm.send("b\x1b[1;2C\x1b[B\x1b[B\rdb\x1b")
+	// A box: b, Shift-Right, two Downs, Enter, a label, Esc. The label has
+	// an accent typed after its letter and characters two cells wide,
+	// which arrive as several bytes each; then it is typed over.
+	tm.send("b\x1b[1;2C\x1b[B\x1b[B\r日e\u0301 🚀\x1b")
+	tm.waitFor("the box with a wide label", func(s *vt.Terminal) bool {
+		return strings.HasPrefix(s.Text(), "┌───────┐\n│日e\u0301 🚀 │\n└───────┘\n")
+	})
+	tm.send("e\x7f\x7f\x7f\x7fdb\x1b")
 	tm.waitFor("the box", func(s *vt.Terminal) bool {
 		return strings.HasPrefix(s.Text(), "┌───────┐\n│  db   │\n└───────┘\n")
 	})
@@ -322,4 +329,66 @@ func TestTerminalIsRestoredWhenKilled(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A drawing is saved on the way out, opened by the next run, changed and
+// saved again; a file that is not a drawing is refused before the terminal
+// is touched.
+func TestFilesOnARealTerminal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "db.mdr")
+
+	tm := startOnTerminal(t, 80, 24, path)
+	// The path is long, so the message leaves no room for the position.
+	tm.waitForStatus(" NORMAL │ New drawing: w saves it as ")
+	tm.send("b\x1b[1;2C\x1b[B\x1b[B\rdb\x1b")
+	tm.waitForStatus(" NORMAL  8,2  db.mdr* │ ")
+	tm.send("q")
+	tm.waitForStatus(" QUIT  8,2  db.mdr* │ Unsaved changes. Quit anyway?  y quit  w save first")
+	tm.send("w")
+	if code := tm.waitForExit(); code != 0 {
+		t.Errorf("exit code %d after saving on the way out, want 0", code)
+	}
+	want := "minidraw 1\ncanvas 400x200\n\nbox 1 at 0,0 size 9x3 label \"db\"\nend\n"
+	if file, err := os.ReadFile(path); err != nil || string(file) != want {
+		t.Fatalf("the file holds (%v):\n%s\nwant:\n%s", err, file, want)
+	}
+
+	tm = startOnTerminal(t, 80, 24, path)
+	tm.waitFor("the box that was saved", func(s *vt.Terminal) bool {
+		return strings.HasPrefix(s.Text(), "┌───────┐\n│  db   │\n└───────┘\n")
+	})
+	tm.waitForStatus(" NORMAL  0,0  db.mdr │ Opened ")
+	// Ctrl+S reaches the editor as a key: the terminal does not take it
+	// as a request to stop the output.
+	tm.send("2")
+	tm.waitFor("the box with a double border", func(s *vt.Terminal) bool {
+		return strings.HasPrefix(s.Text(), "╔═══◆═══╗\n")
+	})
+	tm.send("\x1b[C")
+	tm.waitForStatus(" NORMAL  1,0  1 selected  db.mdr* │ ")
+	tm.send("\x13")
+	tm.waitForStatus(" NORMAL │ Saved ")
+	tm.send("\x1b[D")
+	tm.waitForStatus(" NORMAL  0,0  1 selected  db.mdr │ ")
+	// With everything saved, q asks nothing.
+	tm.send("q")
+	if code := tm.waitForExit(); code != 0 {
+		t.Errorf("exit code %d after quitting, want 0", code)
+	}
+	if file, _ := os.ReadFile(path); !strings.Contains(string(file), "size 9x3 style double label") {
+		t.Errorf("after Ctrl+S the file holds:\n%s", file)
+	}
+
+	if err := os.WriteFile(path, []byte(want[:len(want)-9]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tm = startOnTerminal(t, 80, 24, path)
+	if code := tm.waitForExit(); code != 1 {
+		t.Errorf("exit code %d for a file cut short, want 1", code)
+	}
+	tm.waitFor("the reason on the shell's screen", func(s *vt.Terminal) bool {
+		text := strings.Join(strings.Fields(s.Text()), " ")
+		return strings.Contains(text, "minidraw: cannot open") && strings.Contains(text, "line 4: not written out in full")
+	})
 }

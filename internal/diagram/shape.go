@@ -1,6 +1,10 @@
 package diagram
 
-import "strings"
+import (
+	"strings"
+
+	"minidraw/internal/cells"
+)
 
 // ID names a shape within its document. IDs are never reused, so other shapes
 // can refer to one and the reference stays unambiguous after deletions.
@@ -81,7 +85,11 @@ func (b *Box) paintLabel(r *Raster, tag Tag, titleRows int) {
 	if b == r.scrolled {
 		top = r.scrollTop
 	}
-	for _, pl := range b.LabelLayout(titleRows, top).Placed() {
+	mark := ellipsis
+	if r.ascii {
+		mark = cutMarkASCII
+	}
+	for _, pl := range b.LabelLayout(titleRows, top).placed(mark) {
 		r.write(pl.At, pl.Text, tag)
 	}
 }
@@ -171,7 +179,8 @@ func (l *Line) paint(r *Raster, tag Tag) {
 }
 
 // Text is free text. Its first character sits at At, and each further line
-// starts one row lower in the same column.
+// starts one row lower in the same column. A character takes one cell or
+// two.
 type Text struct {
 	id      ID
 	At      Point
@@ -187,7 +196,7 @@ func (t *Text) Bounds() Rect {
 	lines := t.Lines()
 	w := 0
 	for _, line := range lines {
-		w = max(w, len([]rune(line)))
+		w = max(w, cells.StringWidth(line))
 	}
 	return Rect{X: t.At.X, Y: t.At.Y, W: w, H: len(lines)}
 }
@@ -198,14 +207,14 @@ func (t *Text) Contains(p Point) bool {
 	if row < 0 || row >= len(lines) {
 		return false
 	}
-	return p.X >= t.At.X && p.X < t.At.X+len([]rune(lines[row]))
+	return p.X >= t.At.X && p.X < t.At.X+cells.StringWidth(lines[row])
 }
 
 // Caret is the cell just past the last character, where typing continues.
 func (t *Text) Caret() Point {
 	lines := t.Lines()
 	last := len(lines) - 1
-	return Point{X: t.At.X + len([]rune(lines[last])), Y: t.At.Y + last}
+	return Point{X: t.At.X + cells.StringWidth(lines[last]), Y: t.At.Y + last}
 }
 
 func (t *Text) paint(r *Raster, tag Tag) {

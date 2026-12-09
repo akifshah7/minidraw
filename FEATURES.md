@@ -12,7 +12,7 @@ are covered by tests.
 - [x] Status line with mode, cursor position, and the keys that apply or a message
 - [x] On a narrow screen the status line shortens in steps: long reminders first, `q quit` kept to 22 columns, the mode kept to the last
 - [x] Terminal resize handled down to a single cell: the cursor stays on screen, and growing the window again brings back the same view
-- [x] Clean quit: `q` or Ctrl-C, asking first when there is a drawing to lose; the terminal is restored on quit, on a kill signal and on a crash
+- [x] Clean quit: `q` or Ctrl-C, asking first when there are changes that are not saved; the terminal is restored on quit, on a kill signal and on a crash
 - [x] Shapes kept as objects with stable IDs, never as painted characters
 
 ## 2. Drawing (done)
@@ -21,6 +21,9 @@ are covered by tests.
 - [x] Box label: typed straight after placing the box, centred; `Enter` starts a new line and `Esc` is done
 - [x] A label too long for one row is broken at the spaces to fit the box, every row centred; a word wider than the box is broken where the row is full
 - [x] A label with more rows than its box has is cut: the rows that fit show, the last ends in `…`, nothing crosses the border, and the label is kept in full
+- [x] Labels and text take characters two cells wide (Chinese, Japanese, Korean, emoji) and characters of several code points (a letter and its accent, joined emoji, flags); labels are centred, broken and cut by the cells they take
+- [x] Half a character is never shown: not where a box hides one of its cells, not at the edge of the screen, not under a text put over one cell
+- [x] On a terminal that measures an emoji differently, only that emoji is drawn wrong; the rest of the row stays in place
 - [x] Container title: a box with boxes inside shows its label top left, just under its top edge, instead of centred
 - [x] The title takes that place by itself, whichever was drawn first: a container drawn around boxes, or a box put inside a labelled one
 - [x] The title is still the box's label: `e` on the container edits it
@@ -43,6 +46,7 @@ are covered by tests.
 - [x] Key scripts (`b<Right*12><Enter>`), run through the same decoding as real keys
 - [x] Terminal emulator that rebuilds the screen from the program's output, read back as text
 - [x] `minidraw -play SCRIPT -size WxH` prints the final screen and exits; `-cursor` marks the cursor's cell
+- [x] `minidraw -play SCRIPT FILE` starts the script on the drawing in a file, and `w` in the script saves it
 - [x] End-to-end test on a real pseudo-terminal: raw mode, resize, signals, restore
 
 ## 4. Editing shapes
@@ -63,7 +67,8 @@ are covered by tests.
 - [x] A title is broken into rows too, and keeps to the rows above the boxes inside
 - [ ] Say so in the status line when a box put, moved or pasted inside another leaves the outer box's title cut (now: only the `…` shows, until the outer box is selected or edited)
 - [ ] Up and Down keep the column the caret set out from, across shorter rows (now: the column it is in, so a short row pulls it left)
-- [ ] `End` on a row that ends inside a word too wide for the box keeps the caret on that row (now: it shows at the start of the next row)
+- [x] `End` on a row that was broken where it was full, with no space, keeps the caret on that row; so do `Up` and `Down` to the end of a shorter one
+- [x] The caret, `Backspace` and `Delete` go by whole characters: a letter with its accent, an emoji made of several parts
 - [x] Copy (`c`), cut (`x`) and paste (`p`) the selection; the pasted shapes land with their top left corner at the cursor and are selected
 - [x] Duplicate the selection (`+`): a copy a step down and right, selected
 - [x] Box styles: single, double, rounded, heavy and dashed, set on the selected boxes with `1` to `5`
@@ -105,25 +110,44 @@ are covered by tests.
 
 ## 6. Files
 
-- [ ] Save to and load from a file given on the command line
-- [ ] File format that is readable and diffs well in version control
-- [ ] Unsaved-changes marker in the status line; quit asks only when there are changes
-- [ ] Save under another name
-- [ ] No lost work: write to a temporary file and rename; recover after a crash
+- [x] Save to and load from a file given on the command line: `minidraw FILE` opens it, or starts a new drawing under that name if there is no such file; `w` saves
+- [x] File format that is readable and diffs well in version control: text, one shape to a line, IDs that stay the same from save to save
+- [x] The file keeps everything: shapes in drawing order, places and sizes, border styles, labels and texts as typed, line routes, arrow heads, attachments, canvas size
+- [x] A file that was saved, opened and saved again without a change is the same file, byte for byte
+- [x] Labels and text come back as they were typed, code point for code point: quotes, backslashes, line breaks, accents apart from their letters, wide characters
+- [x] Save from inside the editor (`w`, `Ctrl+S`), with the name typed in the status line if the drawing has none
+- [x] Open another drawing from inside the editor (`o`, `Ctrl+O`)
+- [x] Unsaved-changes marker in the status line (`*` after the file's name); quit asks only when there are changes
+- [x] Opening another drawing asks first when there are changes; at both questions `w` saves and goes on
+- [x] Save under another name (`W`); saving over a file the drawing did not come from asks first
+- [x] A file that is cut short, damaged or not a drawing is refused with the line and the reason, on the command line and in the editor; it is never opened as an empty or smaller drawing, and the drawing on screen stays
+- [x] No half-written files: a save writes a new file beside the old one and renames it into place, and a failed save leaves the old file as it was
+- [x] An opened drawing is in view, with the cursor on its top left corner
+- [ ] Autosave and recovery: unsaved work kept in a file beside the drawing as it is made, and offered back after a crash, a kill signal or a closed terminal (now: it is lost)
+- [ ] Notice that the file was changed on disk by something else while the drawing is still open here, and ask before saving over it (now: the next save replaces it without a question)
+- [ ] An unsaved-changes marker for a drawing that has no file yet (now: nothing shows; quitting still asks)
+- [ ] File names with double-width characters typed in the editor (now: such a file can only be named on the command line, and shows as `?`)
+- [ ] File name completion with `Tab`, and a list of the drawings in a folder
 
 ## 7. Export
 
-- [ ] Plain text, cropped to the drawing
-- [ ] Plain text with ASCII only (`+`, `-`, `|`), for places that cannot show box-drawing characters
-- [ ] SVG
-- [ ] Export from the command line without opening the editor
+- [x] Plain text, cropped to the drawing: the picture as it looks on the canvas (`E`, then `t`)
+- [x] Plain text with ASCII only for what the drawing is made of (`+`, `-`, `|`, and `>` `<` `^` `v` for arrow heads), for places that cannot show box-drawing characters (`E`, then `a`); what was typed is kept, and wide characters stay in line
+- [x] Export the selection only, drawn as a drawing of its own
+- [x] Export from the command line without opening the editor: `minidraw -export txt|ascii FILE [OUT]`, to a file or the standard output; a file that is not a whole drawing is refused with the line and the reason
+- [x] An export never replaces a file without asking, except one this drawing was exported to before, and never the drawing's own file
+- [ ] SVG export, from the editor and from the command line (`-export svg`)
+- [ ] An ASCII export that tells the box styles apart (now: every style is `+`, `-` and `|`)
+- [ ] Export the selection from the command line, or part of the canvas
 
 ## 8. Later
 
 - [ ] Help screen listing the keys
 - [ ] Mouse: click to move the cursor, drag to draw and move, wheel to scroll
-- [ ] Double-width characters (CJK, emoji) in text and labels
 - [ ] Line styles: dashed, double, heavy
 - [ ] Colour for shapes
 - [ ] Grow the canvas when drawing reaches its edge
+- [ ] Marks that take a cell of their own, as in Devanagari and Tamil (now: refused in text and labels)
+- [ ] Text written from right to left (now: shown in the order it is kept)
+- [ ] A way to say how the terminal measures emoji (now: measured as current terminals do; where a terminal differs, that emoji is drawn wrong and the rest of the row is kept in place)
 - [ ] Jump to a shape by searching its text

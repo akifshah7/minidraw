@@ -3,10 +3,12 @@ package editor_test
 import (
 	"fmt"
 	"math/rand"
+	"reflect"
 	"strings"
 	"testing"
 
 	"minidraw/internal/app"
+	"minidraw/internal/cells"
 	"minidraw/internal/diagram"
 	"minidraw/internal/editor"
 	"minidraw/internal/input"
@@ -28,7 +30,13 @@ func start(t *testing.T, w, h int) *session {
 
 func startOn(t *testing.T, doc *diagram.Document, w, h int) *session {
 	t.Helper()
-	hl, err := app.NewHeadless(doc, w, h)
+	return startEditor(t, editor.New(doc, w, h))
+}
+
+// startEditor puts an editor on an emulated terminal.
+func startEditor(t *testing.T, ed *editor.Editor) *session {
+	t.Helper()
+	hl, err := app.NewHeadless(ed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +633,7 @@ func TestQuit(t *testing.T) {
 		}
 	}
 
-	// With something drawn, quitting asks first, since nothing can be saved.
+	// With something drawn and not saved, quitting asks first.
 	s = start(t, 60, 8).play("l<Right*3><Enter>q")
 	s.wantMode(editor.ConfirmQuit)
 	s.wantStatus(" QUIT ", "Quit anyway?", "y quit")
@@ -688,13 +696,21 @@ func TestPaste(t *testing.T) {
 	}
 }
 
-func TestCharactersThatDoNotFitACellAreLeftOut(t *testing.T) {
-	s := start(t, 70, 8).play("ta漢b")
+func TestCharactersThatCannotBeShownAreLeftOut(t *testing.T) {
+	// An accent with no letter to go on, then a letter.
+	s := start(t, 70, 8).play("t\u0301")
+	s.wantStatus(" TEXT  0,0 │ ", "Left out 1 character(s) that cannot be shown")
+	s.play("ab")
 	s.wantStatus(" TEXT  2,0 │ ")
 	s.wantCanvas("ab")
-	s.play("<BS>").press(input.Key{Code: input.Paste, Text: "x😀y\x07é"})
-	s.wantStatus(" TEXT  4,0 │ ", "Left out 2 character(s)")
+	// A bell, a zero width space and a mark that turns text round.
+	s.play("<BS>").press(input.Key{Code: input.Paste, Text: "x\x07y\u200bé\u202e"})
+	s.wantStatus(" TEXT  4,0 │ ", "Left out 3 character(s)")
 	s.wantCanvas("axyé")
+	s.play("<Esc>")
+	if got := s.Editor.Doc().Shapes()[0].(*diagram.Text).Content; got != "axyé" {
+		t.Errorf("the text is %q, want %q", got, "axyé")
+	}
 }
 
 func TestKeysWithoutMeaningChangeNothing(t *testing.T) {
@@ -721,20 +737,37 @@ func TestKeysWithoutMeaningChangeNothing(t *testing.T) {
 
 // Random keys for a long time, at changing screen sizes: nothing crashes,
 // the terminal always shows what the editor drew, and the document stays
-// valid.
+// valid. Drawings are saved under whatever names the keys spell and opened
+// again, some of them from files that are broken.
 func TestRandomKeys(t *testing.T) {
 	keys := []string{
 		"<Up>", "<Down>", "<Left>", "<Right>", "<Up>", "<Down>", "<Left>", "<Right>",
 		"<S-Up>", "<S-Down>", "<S-Left>", "<S-Right>", "<C-Right>", "<A-Down>",
 		"b", "b", "l", "l", "t", "t", "e", "q", "y", "n", "a", "z", "<Space>", "é", "漢",
+		// What makes characters of two cells or of several code points: an
+		// accent, emoji, a skin tone, a joiner, the halves of a flag.
+		"漢", "\u0301", "\u0301", "🚀", "❤", "\ufe0f", "👩", "\U0001F3FD", "\u200d", "\u200d", "🇯", "🇵",
 		"s", "s", "a", "v", "v", "m", "m", "r", "r", "d", "<Del>", "c", "x", "p", "p", "+",
 		"1", "2", "3", "4", "5", "<lt>", "<gt>", "<gt>",
+		"w", "w", "W", "o", "o", "o", "<C-s>", "<C-o>", "<C-u>", "E", "E", "E",
 		"<Enter>", "<Enter>", "<Enter>", "<Esc>", "<Esc>", "<Esc>", "<BS>", "<Tab>", "<A-Enter>", "<C-j>", "<C-c>",
 		"<Home>", "<End>", "<C-a>", "<C-e>",
 		"<Resize 1x1>", "<Resize 3x2>", "<Resize 7x4>", "<Resize 20x8>", "<Resize 20x8>", "<Resize 33x13>",
 	}
 	rng := rand.New(rand.NewSource(11))
-	picked, attached, heads := 0, 0, 0
+	picked, attached, heads, opened, steps, wide, joined := 0, 0, 0, 0, 0, 0, 0
+	// One shelf for all the rounds, so that a round can open what an
+	// earlier one saved. A few files are there from the start, under names
+	// of one key each: drawings, and files that must not be opened.
+	files := newShelf()
+	files.files["b"] = flowFile
+	files.files["s"] = strings.Replace(flowFile, "canvas 400x200", "canvas 40x14", 1)
+	files.files["l"] = flowFile[:len(flowFile)/2]
+	files.files["m"] = strings.Replace(flowFile, "on box 2", "on box 6", 1)
+	files.files["t"] = strings.Replace(flowFile, "size 12x5", "size 12x500", 1)
+	files.files["v"] = strings.Replace(flowFile, "24,9", "24,10", 1)
+	files.files["r"] = "\x00\x01\x02"
+	files.files["p"] = ""
 	defer func() {
 		if picked == 0 {
 			t.Error("nothing was ever selected, so selecting was not tried")
@@ -742,27 +775,56 @@ func TestRandomKeys(t *testing.T) {
 		if attached < 100 || heads < 100 {
 			t.Errorf("lines were seen attached %d times and with arrow heads %d times, so those were hardly tried", attached, heads)
 		}
+		if wide < 1000 || joined < 1000 {
+			t.Errorf("characters two cells wide were seen %d times and ones of several code points %d times, so those were hardly tried", wide, joined)
+		}
+		if files.writes < 20 || opened < 20 || files.refused < 10 || files.exports < 20 {
+			t.Errorf("%d drawings were saved, %d opened, %d broken files refused and %d pictures exported, so those were hardly tried",
+				files.writes, opened, files.refused, files.exports)
+		}
 	}()
-	for round := 0; round < 60; round++ {
-		doc := diagram.New(8+rng.Intn(40), 4+rng.Intn(16))
-		s := startOn(t, doc, 20, 8)
+	// A round ends when the keys quit, which they soon do once a drawing
+	// is saved, so the rounds go on until enough keys have been pressed.
+	for round := 0; steps < 40000; round++ {
+		ed := editor.New(diagram.New(8+rng.Intn(40), 4+rng.Intn(16)), 20, 8)
+		ed.SetFiles(files)
+		s := startEditor(t, ed)
 		var script strings.Builder
 		for i := 0; i < 400 && !s.Done(); i++ {
 			k := keys[rng.Intn(len(keys))]
+			was, asked := s.Editor.Doc(), asking(s.Editor.Mode())
+			if asked && rng.Intn(3) == 0 {
+				k = "<Enter>" // or hardly a name would ever be finished
+			}
+			if s.Editor.Mode() == editor.ExportAs && rng.Intn(2) == 0 {
+				k = []string{"t", "a"}[rng.Intn(2)] // or hardly an export would get that far
+			}
 			script.WriteString(k)
-			steps, err := input.ParseScript(k)
+			steps++
+			parsed, err := input.ParseScript(k)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Step(steps[0]); err != nil {
+			if err := s.Step(parsed[0]); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.Check(); err != nil {
 				t.Fatalf("round %d: %v\nscript: %s", round, err, script.String())
 			}
-			if scr := s.Term.Screen(); !scr.CursorShown || (scr.H > 1 && scr.CursorY == scr.H-1) {
-				t.Fatalf("round %d: cursor not visible on the canvas (shown %v, at %d,%d of %dx%d)\nscript: %s",
-					round, scr.CursorShown, scr.CursorX, scr.CursorY, scr.W, scr.H, script.String())
+			// The cursor shows on the canvas, or in the status line while
+			// a file name is typed there.
+			mode := s.Editor.Mode()
+			if scr := s.Term.Screen(); !scr.CursorShown || (scr.H > 1 && (scr.CursorY == scr.H-1) != asking(mode)) {
+				t.Fatalf("round %d: cursor not visible where it belongs in mode %v (shown %v, at %d,%d of %dx%d)\nscript: %s",
+					round, mode, scr.CursorShown, scr.CursorX, scr.CursorY, scr.W, scr.H, script.String())
+			}
+			doc := s.Editor.Doc()
+			if doc != was {
+				opened++
+				if s.Editor.Modified() || mode != editor.Normal || len(s.Editor.Selected()) > 0 {
+					t.Fatalf("round %d: just opened, the drawing is modified (%v), in mode %v, with %d shapes selected\nscript: %s",
+						round, s.Editor.Modified(), mode, len(s.Editor.Selected()), script.String())
+				}
 			}
 			if c := s.Editor.Cursor(); !doc.Bounds().Contains(c) {
 				t.Fatalf("round %d: cursor %v left the canvas\nscript: %s", round, c, script.String())
@@ -776,8 +838,52 @@ func TestRandomKeys(t *testing.T) {
 					}
 				}
 			}
+			// Labels and texts are whole characters at every step, also
+			// half way through typing one, and the screen never has half
+			// of a character two cells wide.
+			for _, sh := range doc.Shapes() {
+				content := ""
+				switch sh := sh.(type) {
+				case *diagram.Box:
+					content = sh.Label
+				case *diagram.Text:
+					content = sh.Content
+				}
+				if err := diagram.CheckContent(content); err != nil {
+					t.Fatalf("round %d: %q is in the drawing: %v\nscript: %s", round, content, err, script.String())
+				}
+				if cells.StringWidth(content) > len([]rune(content)) {
+					wide++
+				}
+				if strings.ContainsAny(content, "\u0301\u200d\ufe0f") {
+					joined++
+				}
+			}
+			for frame, i := s.Editor.Frame(), 0; i < len(frame.Cells); i++ {
+				if frame.Cells[i].Ch == 0 && (i%frame.W == 0 || frame.Cells[i-1].Ch == 0) {
+					t.Fatalf("round %d: the screen has half a character at %d,%d\nscript: %s", round, i%frame.W, i/frame.W, script.String())
+				}
+			}
 			if s.Editor.Mode() != editor.Normal {
 				continue // a text being retyped may be empty for the moment
+			}
+			// What is on screen can be saved and comes back the same.
+			file := doc.Encode()
+			if back, err := diagram.Decode(file); err != nil {
+				t.Fatalf("round %d: the drawing would not open again: %v\n%s\nscript: %s", round, err, file, script.String())
+			} else if !sameShapes(back.Shapes(), doc.Shapes()) || back.Bounds() != doc.Bounds() {
+				t.Fatalf("round %d: the drawing would open again as\n%s\nfrom\n%s\nscript: %s", round, back.Encode(), file, script.String())
+			}
+			// What is on screen can be exported, and the two pictures of
+			// it have the same rows, each as wide in one as in the other.
+			screen, ascii := strings.Split(diagram.PlainText(doc.Shapes(), false), "\n"), strings.Split(diagram.PlainText(doc.Shapes(), true), "\n")
+			if len(screen) != len(ascii) || (len(doc.Shapes()) > 0) != (len(screen) > 1) {
+				t.Fatalf("round %d: %d shapes are %d rows as on screen and %d in ASCII\nscript: %s", round, len(doc.Shapes()), len(screen), len(ascii), script.String())
+			}
+			for y := range screen {
+				if a, b := cells.StringWidth(screen[y]), cells.StringWidth(ascii[y]); a != b || a > doc.Bounds().W {
+					t.Fatalf("round %d: row %d is %q, %d cells, and in ASCII %q, %d cells\nscript: %s", round, y, screen[y], a, ascii[y], b, script.String())
+				}
 			}
 			for _, sh := range doc.Shapes() {
 				if !doc.Bounds().ContainsRect(sh.Bounds()) {
@@ -805,6 +911,25 @@ func TestRandomKeys(t *testing.T) {
 			}
 		}
 	}
+}
+
+// asking reports whether a file name is typed in this mode.
+func asking(mode editor.Mode) bool {
+	return mode == editor.SaveAs || mode == editor.OpenFile || mode == editor.ExportTo
+}
+
+// sameShapes reports whether two lists hold shapes that are the same in
+// everything, IDs and attachments included, in the same order.
+func sameShapes(a, b []diagram.Shape) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !reflect.DeepEqual(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // malformed says what is wrong with a shape that moving or resizing must
@@ -1418,19 +1543,23 @@ func TestStatusLineCutsDownSensibly(t *testing.T) {
 		widths       []int
 		want         []string
 	}{
-		{"normal", box, []int{100, 99, 98, 71, 70, 63, 62, 53, 52, 45, 44, 35, 34, 31, 30, 22, 21, 13, 12, 11, 10, 7, 6, 3, 1}, []string{
-			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  q quit  Shift+arrows jump",
-			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  q quit  Shift+arrows jump",
-			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  q quit",
-			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  q quit",
-			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  q quit",
-			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  q quit",
-			" NORMAL  23,7 │ b box  l line  t text  e edit  q quit",
-			" NORMAL  23,7 │ b box  l line  t text  e edit  q quit",
-			" NORMAL  23,7 │ b box  l line  t text  q quit",
-			" NORMAL  23,7 │ b box  l line  t text  q quit",
-			" NORMAL  23,7 │ b l t e s v  q quit",
-			" NORMAL  23,7 │ b l t e s v  q quit",
+		{"normal", box, []int{130, 125, 124, 97, 96, 87, 86, 79, 78, 71, 70, 61, 60, 53, 52, 39, 38, 31, 30, 22, 21, 13, 12, 11, 10, 7, 6, 3, 1}, []string{
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  w save  o open  E export  q quit  Shift+arrows jump",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  p paste  w save  o open  E export  q quit  Shift+arrows jump",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  w save  o open  E export  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  w save  o open  E export  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  w save  o open  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  w save  o open  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  w save  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  v area  w save  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  w save  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  s select  w save  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  w save  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  e edit  w save  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  w save  q quit",
+			" NORMAL  23,7 │ b box  l line  t text  w save  q quit",
+			" NORMAL  23,7 │ b l t e s v w o  q quit",
+			" NORMAL  23,7 │ b l t e s v w o  q quit",
 			" NORMAL  23,7 │ b l t e  q quit",
 			" NORMAL  23,7 │ b l t e  q quit",
 			" NORMAL  23,7 │ q quit",
@@ -1481,19 +1610,19 @@ func TestStatusLineCutsDownSensibly(t *testing.T) {
 			" TEXT  25,10",
 			" TEXT  25,10",
 		}},
-		{"the quit question", box + "q", []int{80, 69, 68, 52, 51, 46, 45, 39, 38, 32, 31, 25, 24, 15, 14, 8, 7, 4}, []string{
-			" QUIT  23,7 │ Nothing is saved. Quit anyway?  y quit  other keys stay",
-			" QUIT  23,7 │ Nothing is saved. Quit anyway?  y quit  other keys stay",
-			" QUIT  23,7 │ Nothing is saved. Quit anyway?  y quit",
-			" QUIT  23,7 │ Nothing is saved. Quit anyway?  y quit",
-			" QUIT │ Nothing is saved. Quit anyway?  y quit",
-			" QUIT │ Nothing is saved. Quit anyway?  y quit",
-			" Nothing is saved. Quit anyway?  y quit",
-			" Nothing is saved. Quit anyway?  y quit",
-			" QUIT │ Not saved. Quit?  y quit",
-			" QUIT │ Not saved. Quit?  y quit",
-			" Not saved. Quit?  y quit",
-			" Not saved. Quit?  y quit",
+		{"the quit question", box + "q", []int{90, 82, 81, 65, 64, 59, 58, 52, 51, 46, 45, 39, 38, 15, 14, 8, 7, 4}, []string{
+			" QUIT  23,7 │ Unsaved changes. Quit anyway?  y quit  w save first  other keys stay",
+			" QUIT  23,7 │ Unsaved changes. Quit anyway?  y quit  w save first  other keys stay",
+			" QUIT  23,7 │ Unsaved changes. Quit anyway?  y quit  w save first",
+			" QUIT  23,7 │ Unsaved changes. Quit anyway?  y quit  w save first",
+			" QUIT │ Unsaved changes. Quit anyway?  y quit  w save first",
+			" QUIT │ Unsaved changes. Quit anyway?  y quit  w save first",
+			" Unsaved changes. Quit anyway?  y quit  w save first",
+			" Unsaved changes. Quit anyway?  y quit  w save first",
+			" QUIT │ Not saved. Quit?  y quit  w save first",
+			" QUIT │ Not saved. Quit?  y quit  w save first",
+			" Not saved. Quit?  y quit  w save first",
+			" Not saved. Quit?  y quit  w save first",
 			" QUIT │ Quit? y",
 			" QUIT │ Quit? y",
 			" Quit? y",

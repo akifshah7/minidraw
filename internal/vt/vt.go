@@ -5,14 +5,21 @@
 //
 // It understands the escape codes the editor writes and a little more.
 // Anything else is recorded in Unhandled instead of being guessed at.
+//
+// It measures characters as package cells does, the way current terminals
+// do: a letter and its accents share a cell, and an emoji takes two cells
+// however many code points it is made of. PerCodePoint makes it measure as
+// older terminals do instead.
 package vt
 
 import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
+	"minidraw/internal/cells"
 	"minidraw/internal/term"
 )
 
@@ -27,6 +34,21 @@ type Terminal struct {
 	wrapPending bool // the last column was written; the next character wraps
 	style       term.Style
 	shown       bool
+
+	// PerCodePoint makes the terminal measure every code point by itself,
+	// as terminals did before they knew about emoji made of several: each
+	// part of such an emoji is drawn as a character of its own, and a
+	// request to draw a symbol as an emoji does not make it any wider.
+	PerCodePoint bool
+
+	// NoWrap is whether the program asked for a row that is full not to
+	// run on into the next one.
+	NoWrap bool
+	// joinX and joinY are the cell of the last character written, which
+	// the next code point may belong to; joining says whether they are
+	// set, which they are until anything but a character arrives.
+	joining      bool
+	joinX, joinY int
 
 	// BracketedPaste is whether the program asked for pasted text to be
 	// marked.
@@ -54,9 +76,10 @@ func (t *Terminal) Resize(w, h int) {
 	resize := func(old *term.Screen) *term.Screen {
 		s := term.NewScreen(w, h)
 		for y := 0; y < min(h, old.H); y++ {
-			for x := 0; x < min(w, old.W); x++ {
-				c := old.At(x, y)
-				s.Set(x, y, c.Ch, c.Style)
+			copy(s.Cells[y*w:(y+1)*w], old.Cells[y*old.W:(y+1)*old.W])
+			if w < old.W && old.At(w, y).Ch == 0 {
+				// Half a character is left: it goes.
+				s.Set(w-1, y, ' ', old.At(w-1, y).Style)
 			}
 		}
 		return s
@@ -69,7 +92,7 @@ func (t *Terminal) Resize(w, h int) {
 	}
 	t.w, t.h = w, h
 	t.x, t.y = min(t.x, w-1), min(t.y, h-1)
-	t.wrapPending = false
+	t.wrapPending, t.joining = false, false
 }
 
 // Screen returns a copy of what is shown, cursor included.
@@ -107,6 +130,9 @@ func (t *Terminal) Write(p []byte) (int, error) {
 // step handles one character or escape sequence at the front of b and
 // returns its length, or zero if b ends before it is complete.
 func (t *Terminal) step(b []byte) int {
+	if b[0] < 0x20 || b[0] == 0x7f {
+		t.joining = false
+	}
 	switch c := b[0]; {
 	case c == 0x1b:
 		return t.escape(b)
@@ -131,16 +157,73 @@ func (t *Terminal) step(b []byte) int {
 }
 
 func (t *Terminal) put(r rune) {
+	if t.join(r) || unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf) {
+		// Part of the last character, or a mark with no character to go
+		// on, which has no cell of its own.
+		return
+	}
+	_, w := cells.Next([]rune{r})
 	if t.wrapPending {
 		t.x, t.wrapPending = 0, false
 		t.lineFeed()
 	}
-	t.cur.Set(t.x, t.y, r, t.style)
-	if t.x == t.w-1 {
-		t.wrapPending = true
-	} else {
-		t.x++
+	if t.x+w > t.w {
+		// A character two cells wide with one cell left in the row.
+		switch {
+		case t.w < w:
+			return
+		case t.NoWrap:
+			t.x = t.w - w
+		default:
+			t.x = 0
+			t.lineFeed()
+		}
 	}
+	t.cur.Put(t.x, t.y, string(r), t.style)
+	t.joining, t.joinX, t.joinY = true, t.x, t.y
+	t.advance(w)
+}
+
+// advance moves the cursor past a character of w cells just written.
+func (t *Terminal) advance(w int) {
+	t.x += w
+	if t.x >= t.w {
+		t.x = t.w - 1
+		t.wrapPending = !t.NoWrap
+	}
+}
+
+// join adds r to the character written last, if it belongs to it, and
+// reports whether it did.
+func (t *Terminal) join(r rune) bool {
+	if !t.joining {
+		return false
+	}
+	if t.PerCodePoint {
+		// Only what takes no room is drawn on the last character.
+		if !unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf) {
+			return false
+		}
+		t.cur.Cells[t.joinY*t.w+t.joinX].Rest += string(r)
+		return true
+	}
+	c := &t.cur.Cells[t.joinY*t.w+t.joinX]
+	rs := append([]rune(c.Text()), r)
+	n, w := cells.Next(rs)
+	if n < len(rs) {
+		return false
+	}
+	wasWide := t.joinX+1 < t.w && t.cur.Cells[t.joinY*t.w+t.joinX+1].Ch == 0
+	if w == 2 && !wasWide && t.joinX+1 < t.w {
+		// A symbol asked to be drawn as an emoji grows to two cells.
+		t.cur.Put(t.joinX, t.joinY, string(rs), c.Style)
+		if !t.wrapPending && t.y == t.joinY && t.x == t.joinX+1 {
+			t.advance(1)
+		}
+		return true
+	}
+	c.Rest += string(r)
+	return true
 }
 
 // lineFeed moves down a row, scrolling everything up when already on the
@@ -158,6 +241,7 @@ func (t *Terminal) lineFeed() {
 }
 
 func (t *Terminal) escape(b []byte) int {
+	t.joining = false
 	if len(b) < 2 {
 		return 0
 	}
@@ -203,6 +287,8 @@ func (t *Terminal) control(params string, final byte) {
 		on := final == 'h'
 		for _, mode := range args {
 			switch mode {
+			case 7:
+				t.NoWrap = !on
 			case 25:
 				t.shown = on
 			case 1049:
@@ -286,10 +372,18 @@ func (t *Terminal) control(params string, final byte) {
 	t.wrapPending = false
 }
 
-// erase blanks the cells from index from up to, not including, index to.
+// erase blanks the cells from index from up to, not including, index to,
+// and the other half of a character that has one half among them.
 func (t *Terminal) erase(from, to int) {
+	all := t.cur.Cells
+	if from < to && from%t.w > 0 && all[from].Ch == 0 {
+		from--
+	}
+	if from < to && to%t.w > 0 && all[to].Ch == 0 {
+		to++
+	}
 	for i := from; i < to; i++ {
-		t.cur.Cells[i] = term.Cell{Ch: ' '}
+		all[i] = term.Cell{Ch: ' '}
 	}
 }
 

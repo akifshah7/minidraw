@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"minidraw/internal/cells"
 	"minidraw/internal/diagram"
 	"minidraw/internal/input"
 	"minidraw/internal/term"
@@ -26,7 +27,8 @@ const (
 	TypeText
 	// TypeLabel is typing the label of a box.
 	TypeLabel
-	// ConfirmQuit is asking whether to throw the drawing away.
+	// ConfirmQuit is asking whether to quit and lose the changes that have
+	// not been saved.
 	ConfirmQuit
 	// MarkArea has one corner of an area marked and waits for the other;
 	// the shapes inside it join the selection.
@@ -36,10 +38,25 @@ const (
 	// Resize is moving a corner of the selected boxes, or an end or corner
 	// of the selected line, with the arrow keys.
 	Resize
+	// SaveAs is typing the name of the file to save the drawing in.
+	SaveAs
+	// OpenFile is typing the name of the file to open.
+	OpenFile
+	// ConfirmOpen is asking whether to open another drawing and lose the
+	// changes to this one that have not been saved.
+	ConfirmOpen
+	// ConfirmOverwrite is asking whether to save over a file that is there
+	// already and is not the one the drawing came from, or to export over
+	// one that this drawing was not exported to before.
+	ConfirmOverwrite
+	// ExportAs is asking which kind of text to export the drawing as.
+	ExportAs
+	// ExportTo is typing the name of the file to export to.
+	ExportTo
 )
 
 func (m Mode) String() string {
-	return [...]string{"NORMAL", "BOX", "LINE", "TEXT", "LABEL", "QUIT", "AREA", "MOVE", "RESIZE"}[m]
+	return [...]string{"NORMAL", "BOX", "LINE", "TEXT", "LABEL", "QUIT", "AREA", "MOVE", "RESIZE", "SAVE", "OPEN", "OPEN", "SAVE", "EXPORT", "EXPORT"}[m]
 }
 
 // hints are the reminders shown in the status line for each mode, from the
@@ -48,12 +65,14 @@ func (m Mode) String() string {
 // of the mode stays to the end.
 var hints = [...][]string{
 	Normal: {
-		"b box  l line  t text  e edit  s select  v area  p paste  q quit  Shift+arrows jump",
-		"b box  l line  t text  e edit  s select  v area  q quit",
-		"b box  l line  t text  e edit  s select  q quit",
-		"b box  l line  t text  e edit  q quit",
-		"b box  l line  t text  q quit",
-		"b l t e s v  q quit",
+		"b box  l line  t text  e edit  s select  v area  p paste  w save  o open  E export  q quit  Shift+arrows jump",
+		"b box  l line  t text  e edit  s select  v area  w save  o open  E export  q quit",
+		"b box  l line  t text  e edit  s select  v area  w save  o open  q quit",
+		"b box  l line  t text  e edit  s select  v area  w save  q quit",
+		"b box  l line  t text  e edit  s select  w save  q quit",
+		"b box  l line  t text  e edit  w save  q quit",
+		"b box  l line  t text  w save  q quit",
+		"b l t e s v w o  q quit",
 		"b l t e  q quit",
 		"q quit",
 	},
@@ -72,10 +91,16 @@ var hints = [...][]string{
 	TypeText:  typingHints,
 	TypeLabel: typingHints,
 	ConfirmQuit: {
-		"Nothing is saved. Quit anyway?  y quit  other keys stay",
-		"Nothing is saved. Quit anyway?  y quit",
-		"Not saved. Quit?  y quit",
+		"Unsaved changes. Quit anyway?  y quit  w save first  other keys stay",
+		"Unsaved changes. Quit anyway?  y quit  w save first",
+		"Not saved. Quit?  y quit  w save first",
 		"Quit? y",
+	},
+	ConfirmOpen: {
+		"Unsaved changes. Open another drawing?  y open  w save first  other keys stay",
+		"Unsaved changes. Open another drawing?  y open  w save first",
+		"Not saved. Open another?  y open  w save first",
+		"Open? y",
 	},
 	MarkArea: {
 		"Enter select what is inside  Esc cancel  arrows move the other corner",
@@ -105,6 +130,7 @@ var typingHints = []string{
 
 // selectionHints replace the Normal reminders while something is selected.
 var selectionHints = []string{
+	"m move  r resize  d delete  c copy  x cut  + duplicate  1-5 style  > < arrow heads  a add/remove  v add area  E export  Esc deselect",
 	"m move  r resize  d delete  c copy  x cut  + duplicate  1-5 style  > < arrow heads  a add/remove  v add area  Esc deselect",
 	"m move  r resize  d delete  c copy  x cut  + duplicate  1-5 style  a add/remove  v add area  Esc deselect",
 	"m move  r resize  d delete  c copy  x cut  + dup  1-5 style  a add  v area  Esc deselect",
@@ -192,13 +218,38 @@ type Editor struct {
 	// are in no document.
 	clip []diagram.Shape
 
+	files Files
+	// file is the name of the file the drawing is kept in, as it was given,
+	// or "" while it has none.
+	file string
+	// onDisk says that the file was read or written here, so that it holds
+	// this drawing and saving over it needs no question.
+	onDisk bool
+	// saved is the drawing as it was last saved or opened, in the form it
+	// has in a file. The drawing has changes to lose while it differs.
+	saved  []byte
+	prompt prompt
+	// target is the file that ConfirmOverwrite is asking about.
+	target string
+	// after is what happens once the drawing has been saved.
+	after after
+	// exp is the export that a name is being asked for, if one is.
+	exp export
+	// lastExport is the file this drawing was last exported to, which is
+	// the name offered next time, and exported are all the files it was
+	// exported to, which are replaced without a question.
+	lastExport string
+	exported   map[string]bool
+
 	msg  string // shown in the status line until the next key
 	quit bool
 }
 
 // New returns an editor for doc on a screen of w columns by h rows.
 func New(doc *diagram.Document, w, h int) *Editor {
-	e := &Editor{doc: doc, sel: map[diagram.ID]bool{}, pickedAt: nowhere}
+	e := &Editor{doc: doc, sel: map[diagram.ID]bool{}, pickedAt: nowhere, files: disk}
+	// The drawing is in no file yet, so all that is in it is unsaved.
+	e.saved = diagram.New(doc.Bounds().W, doc.Bounds().H).Encode()
 	e.Resize(w, h)
 	return e
 }
@@ -217,6 +268,9 @@ func (e *Editor) View() diagram.Point { return e.view }
 
 // Done reports whether the user has quit.
 func (e *Editor) Done() bool { return e.quit }
+
+// Size returns the size of the screen the editor draws for.
+func (e *Editor) Size() (w, h int) { return e.w, e.h }
 
 // Resize tells the editor the screen is now w columns by h rows.
 func (e *Editor) Resize(w, h int) {
@@ -243,11 +297,12 @@ func (e *Editor) HandleKey(k input.Key) {
 		e.moveKey(k)
 	case Resize:
 		e.resizeKey(k)
-	case ConfirmQuit:
-		if k.Is('y', 0) || k.Is('Y', 0) || isInterrupt(k) {
-			e.quit = true
-		}
-		e.mode = Normal
+	case ConfirmQuit, ConfirmOpen, ConfirmOverwrite:
+		e.questionKey(k)
+	case ExportAs:
+		e.exportKey(k)
+	case SaveAs, OpenFile, ExportTo:
+		e.promptKey(k)
 	}
 	if view := e.follow(e.view); view != e.view {
 		// The user scrolled, so this is where they now want to be.
@@ -305,12 +360,16 @@ func (e *Editor) normalKey(k input.Key) {
 		e.toggleArrows(1)
 	case k.Code == input.Esc:
 		e.deselect()
+	case k.Is('w', 0), k.Is('s', input.Ctrl):
+		e.save()
+	case k.Is('W', 0):
+		e.askName(SaveAs, e.file)
+	case k.Is('o', 0), k.Is('o', input.Ctrl):
+		e.open()
+	case k.Is('E', 0):
+		e.export()
 	case k.Is('q', 0), isInterrupt(k):
-		if len(e.doc.Shapes()) == 0 {
-			e.quit = true
-		} else {
-			e.mode = ConfirmQuit
-		}
+		e.askToQuit()
 	case k.Code == input.Paste:
 		e.msg = "Press t to start a text, then paste"
 	}
@@ -447,19 +506,26 @@ func (e *Editor) caret() diagram.Point {
 	case TypeText:
 		return e.textCaret()
 	case TypeLabel:
-		return e.labelLayout().Cell(e.typing.pos)
+		lay := e.labelLayout()
+		return lay.CellOnRow(e.caretRow(lay.Rows), e.typing.pos)
 	}
 	return e.cursor
 }
 
 // viewSize is the part of the screen that shows the canvas: all of it but
-// the status line. A screen of a single row has no status line, since
-// seeing the cursor matters more.
+// the status line.
 func (e *Editor) viewSize() (w, h int) {
-	if e.h >= 2 {
+	if e.hasStatus() {
 		return e.w, e.h - 1
 	}
 	return e.w, e.h
+}
+
+// hasStatus reports whether the last row of the screen is the status line.
+// A screen of a single row has none, since seeing the cursor matters more,
+// except while a file name is typed, which happens in the status line.
+func (e *Editor) hasStatus() bool {
+	return e.h >= 2 || (e.h == 1 && e.asking())
 }
 
 // follow returns the view nearest to from that keeps the caret on screen
@@ -497,9 +563,18 @@ func (e *Editor) Frame() *term.Screen {
 		c := e.caret()
 		s.CursorX, s.CursorY, s.CursorShown = c.X-e.view.X, c.Y-e.view.Y, true
 	}
-	if e.h >= 2 {
-		for x, r := range []rune(e.status()) {
-			s.Set(x, e.h-1, r, term.Reverse)
+	if e.hasStatus() {
+		var line string
+		if e.asking() {
+			// The name is typed in the status line, so the caret is there.
+			var name []rune
+			name, s.CursorX = e.promptLine()
+			line, s.CursorY, s.CursorShown = string(name), e.h-1, e.w > 0
+		} else {
+			line = e.status()
+		}
+		for x := s.Put(0, e.h-1, line, term.Reverse); x < e.w; x++ {
+			s.Set(x, e.h-1, ' ', term.Reverse)
 		}
 	}
 	return s
@@ -546,7 +621,19 @@ func (e *Editor) drawCanvas(s *term.Screen, vw, vh int) {
 			if c.Tag == tagActive {
 				style = term.Accent | term.Bold
 			}
-			s.Set(x, y, c.Rune(), style)
+			switch {
+			case c.Half == diagram.RightHalf:
+				// Shown by the cell before, unless that is off the screen.
+				if x == 0 {
+					s.Set(x, y, ' ', style)
+				}
+			case c.Half == diagram.LeftHalf || c.Rest != "":
+				// Put leaves a blank for a character whose right half
+				// is off the screen.
+				s.Put(x, y, c.Text(), style)
+			default:
+				s.Set(x, y, c.Rune(), style)
+			}
 		}
 	}
 }
@@ -636,52 +723,67 @@ func (e *Editor) hints() []string {
 }
 
 // status is the text of the status line, as wide as the screen: the mode,
-// the position, then a message or a reminder of the keys. When it does not
-// all fit, the reminder is shortened first, then dropped, then the position
-// goes, and the mode stays to the last. A message or a question matters
-// more than where the cursor is, so there the position and then the mode
-// make way for it.
+// the position, the file if the drawing has one, then a message or a
+// reminder of the keys. When it does not all fit, the reminder is shortened
+// first, then the file goes, then the reminder, then the position, and the
+// mode stays to the last. A message or a question matters more than where
+// the cursor is, so there the position and then the mode make way for it.
+// While a file name is typed the line is promptLine instead.
 func (e *Editor) status() string {
 	c := e.caret()
-	mode := " " + e.mode.String()
+	name := e.mode.String()
+	if e.mode == ConfirmOverwrite && e.exp.active {
+		name = ExportTo.String() // the question is part of an export
+	}
+	mode := " " + name
 	where := fmt.Sprintf("%s  %d,%d", mode, c.X, c.Y)
 	where += e.statusDetail()
+	// The file's name comes after the position and gives way before it.
+	named := where + e.fileNote()
 	const bar = " │ "
 
 	var tries []string
 	switch {
 	case e.msg != "":
-		tries = []string{where + bar + e.msg, mode + bar + e.msg, " " + e.msg}
-	case e.mode == ConfirmQuit:
-		// The question gives way last: first the remark about other
-		// keys, then the position, then the mode, then its wording.
-		h := hints[e.mode]
-		tries = []string{where + bar + h[0], where + bar + h[1]}
+		tries = []string{named + bar + e.msg, where + bar + e.msg, mode + bar + e.msg, " " + e.msg}
+	case e.mode == ConfirmQuit, e.mode == ConfirmOpen, e.mode == ConfirmOverwrite, e.mode == ExportAs:
+		// The question gives way last: first the file's name, then the
+		// remark about other keys, then the position, then the mode, then
+		// its wording.
+		h := e.question()
+		tries = []string{named + bar + h[0], named + bar + h[1], where + bar + h[0], where + bar + h[1]}
 		for _, question := range h[1:] {
 			tries = append(tries, mode+bar+question, " "+question)
 		}
 	default:
-		for _, h := range e.hints() {
-			tries = append(tries, where+bar+h)
+		reminders := e.hints()
+		for _, h := range reminders {
+			tries = append(tries, named+bar+h)
 		}
+		// The name is worth more than a longer reminder, and less than
+		// the last one, which is the way out.
+		tries = append(tries, where+bar+reminders[len(reminders)-1])
 		tight := strings.Join(strings.Fields(where), " ")
-		tries = append(tries, where, tight, mode, e.mode.String())
+		tries = append(tries, where, tight, mode, name)
 	}
 
+	// What a message quotes from a label may be two cells to a character,
+	// so the line is measured in cells.
 	var line []rune
 	for _, t := range tries {
-		if line = []rune(t); len(line) <= e.w {
+		if line = []rune(t); cells.Width(line) <= e.w {
 			break
 		}
 	}
-	if len(line) > e.w {
+	if cells.Width(line) > e.w {
 		// Not even the barest form fits: show its start.
-		line = line[:e.w]
 		if e.msg != "" && e.w > 0 {
-			line[e.w-1] = '…'
+			line = append(cells.Clip(line, e.w-1), '…')
+		} else {
+			line = cells.Clip(line, e.w)
 		}
 	}
-	for len(line) < e.w {
+	for n := cells.Width(line); n < e.w; n++ {
 		line = append(line, ' ')
 	}
 	return string(line)

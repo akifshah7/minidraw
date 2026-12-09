@@ -8,7 +8,6 @@ import (
 	"os"
 	"time"
 
-	"minidraw/internal/diagram"
 	"minidraw/internal/editor"
 	"minidraw/internal/input"
 	"minidraw/internal/term"
@@ -26,11 +25,11 @@ type Session struct {
 	painter *term.Painter
 }
 
-// NewSession starts an editor for doc on a terminal of w columns by h rows
-// that is written to through out.
-func NewSession(doc *diagram.Document, out io.Writer, w, h int) *Session {
+// NewSession wires the editor to a terminal that is written to through
+// out. The terminal is taken to have the size the editor was made for.
+func NewSession(ed *editor.Editor, out io.Writer) *Session {
 	return &Session{
-		Editor:  editor.New(doc, w, h),
+		Editor:  ed,
 		out:     out,
 		painter: term.NewPainter(out),
 	}
@@ -104,9 +103,9 @@ const escWait = 50 * time.Millisecond
 // Run runs the editor on the host terminal until the user quits, which
 // returns nil, or something outside ends it. The terminal's screen is given
 // back in every case, including a panic.
-func Run(doc *diagram.Document, host Host) (err error) {
-	w, h := host.Size()
-	s := NewSession(doc, host.Out, w, h)
+func Run(ed *editor.Editor, host Host) (err error) {
+	ed.Resize(host.Size())
+	s := NewSession(ed, host.Out)
 	defer func() {
 		if stopErr := s.Stop(); err == nil {
 			err = stopErr

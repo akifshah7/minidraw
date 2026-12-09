@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"minidraw/internal/cells"
 	"minidraw/internal/diagram"
 	"minidraw/internal/input"
 )
@@ -97,8 +98,8 @@ func describe(s diagram.Shape) string {
 	quote := func(text string) string {
 		line, _, more := strings.Cut(text, "\n")
 		rs := []rune(line)
-		if len(rs) > 16 {
-			rs, more = rs[:16], true
+		if cells.Width(rs) > 16 {
+			rs, more = cells.Clip(rs, 16), true
 		}
 		if more {
 			rs = append(rs, '…')
@@ -162,7 +163,7 @@ func (e *Editor) selectionMarks(s diagram.Shape) []diagram.Point {
 	}
 	var out []diagram.Point
 	for i, line := range t.Lines() {
-		if n := len([]rune(line)); n > 0 {
+		if n := cells.StringWidth(line); n > 0 {
 			out = append(out, diagram.Point{X: t.At.X - 1, Y: t.At.Y + i}, diagram.Point{X: t.At.X + n, Y: t.At.Y + i})
 		}
 	}

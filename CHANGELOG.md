@@ -4,7 +4,174 @@ What changed, newest first. [FEATURES.md](FEATURES.md) has the whole plan.
 
 ## Unreleased
 
-Nothing can be saved or exported yet.
+### Export to plain text
+
+A drawing, or the shapes that are selected, can be written out as a
+picture in plain text: as it looks on screen, or in ASCII.
+
+#### Added
+
+- `E` exports. It asks for the kind of text, `t` for the drawing as it
+  looks on screen or `a` for ASCII, and then for the name of the file,
+  typed in the status line like the name to save under.
+- The picture is the drawing cropped to what is in it: from the first row
+  with something in it to the last, starting at the first column with
+  something in it, with no spaces at the ends of lines. It is the same
+  picture wherever on the canvas the drawing is.
+- In ASCII, lines and the sides of boxes of every style are `-` and `|`,
+  corners and joins are `+`, arrow heads are `>` `<` `^` `v`, lines that
+  cross without joining are `--|--`, and the mark where a label is cut is
+  `~`. What was typed is the same in both pictures, and a character two
+  cells wide takes two columns in both, so borders stay in line. If
+  nothing but ASCII was typed, the file is ASCII and nothing else.
+- With shapes selected, `E` exports those and nothing else, drawn as a
+  drawing of their own: the picture is as large as they are, and a box
+  exported without a line that ends on it has no join there.
+- `minidraw -export txt FILE OUT` and `minidraw -export ascii FILE OUT`
+  export from the command line, without a screen or a terminal. Without
+  OUT, or with `-`, the picture goes to the standard output.
+- A file that is not a whole drawing is not exported. minidraw prints
+  what is wrong with it and on which line, exits with status 1, and writes
+  nothing: what was in OUT is still there.
+- An export is written like a save, to a new file that takes the place of
+  the old one when it is whole. In the editor, a file that is there
+  already is asked about first, unless this drawing was exported to it
+  before; the drawing's own file is never exported over, there or from the
+  command line. A failed export says `Not exported` and why.
+- The name offered for an export is the drawing's with `.txt` at its end
+  and, from the second time, the name used last, so exporting again after
+  a change is `E`, `t`, `Enter`.
+- An export is not a save: it leaves the drawing, its file and the star
+  for unsaved changes as they were, and the selection too.
+
+#### Changed
+
+- The reminder of the keys in NORMAL mode lists `E export` from 97
+  columns. The fullest reminder, with `p paste` and the note about Shift,
+  now needs 125 columns where it needed 115.
+
+### Characters of two cells and of several code points
+
+Labels and text take Chinese, Japanese and Korean, emoji, and accents
+typed after their letters. All of these used to be left out as they were
+typed and refused in a file.
+
+#### Added
+
+- Characters two cells wide in labels and text: Chinese, Japanese, Korean,
+  full-width forms, emoji. A label is centred, broken into rows and cut by
+  the cells it takes, so the border of its box stays in line, and a row is
+  never broken in the middle of a character.
+- Characters made of several code points are one character: a letter with
+  an accent typed after it (`e` and a combining accent show as `é`, in one
+  cell), Korean written in parts, a flag, an emoji with a skin tone, a
+  symbol drawn as an emoji, emoji joined into one. The caret steps over
+  such a character whole, and `Backspace` and `Delete` take all of it.
+- An accent typed after a letter goes onto that letter. One typed where
+  there is nothing for it to go on is left out, and the status line says
+  so.
+- Half a character is never shown. Where a box hides one of the two cells
+  of a character in a label under it, or the screen ends between them, both
+  are blank; a text put over one cell of a character takes the character
+  away. Either cell of a character picks the text it is in.
+- The status line measures in cells what it quotes from a label, so it is
+  cut at a whole character and is always as wide as the screen.
+- On a terminal that measures an emoji differently from minidraw, which
+  older terminals do with emoji made of several code points, that emoji
+  may look cut or have a gap beside it, but nothing else moves: the rest
+  of the row, the borders and the cursor are where they belong.
+- A file keeps labels and text as they were typed, code point for code
+  point: `e` with an accent after it is not turned into `é`, or the other
+  way round. Quotes, backslashes, line breaks, accents and wide characters
+  in a label all come back, and the file saved again is the same to the
+  byte.
+
+#### Changed
+
+- `End` stays on its row where the row was broken with no space to break
+  at, which every row of Chinese or Japanese is, and so do `Up` and `Down`
+  to the end of a shorter row. The caret used to show at the start of the
+  next row.
+- What is left out as it is typed or pasted is now only what cannot be
+  shown: tabs and other control characters, characters that show nothing
+  or turn the text round, a mark with no character before it, and marks
+  that take a cell of their own, as in the scripts of India. The status
+  line says `Left out 2 character(s) that cannot be shown`. A file with
+  one of these in a label is refused, with the line and the character.
+- A box with one cell to a row has no room for a character two cells
+  wide. The label is cut there, with `…` in its place, and nothing after
+  it shows.
+- minidraw tells the terminal not to run a full row on into the next one
+  while it is open, and puts that back when it quits.
+
+### Files
+
+A drawing can be saved to a file, which is plain text, and opened again
+exactly as it was. Quitting no longer loses work without asking, and no
+longer asks when there is nothing to lose.
+
+#### Added
+
+- `minidraw FILE` opens the drawing in a file. If there is no such file,
+  it starts a new drawing that will be saved under that name.
+- `w` (or `Ctrl+S`) saves. In a drawing with no file yet it asks for a
+  name, typed in the status line; `Enter` saves and `Esc` cancels.
+- `W` saves under another name, starting from the name the drawing has
+  (`Ctrl+U` clears it). That file is the drawing's from then on.
+- `o` (or `Ctrl+O`) opens another drawing by name.
+- The file format: text, one line for each shape in the order they were
+  drawn, such as `box 1 at 2,1 size 12x5 style double label "api"` and
+  `line 4 from 13,3 on box 1 to 24,3 on box 2 arrow`. README.md describes
+  it. It keeps every shape with its place and size, border styles, labels
+  and texts as they were typed, the route of each line, arrow heads, what
+  each line end is attached to, and the size of the canvas.
+- A drawing comes back from its file the same: the same picture, lines
+  still attached to their boxes and following them, and the same file,
+  byte for byte, if it is saved again without a change. The numbers of the
+  shapes do not change from save to save, so a change to one shape changes
+  one line of the file.
+- The status line shows the name of the drawing's file after the position,
+  with a `*` while there are changes that are not saved. A change that is
+  taken back, such as a move ended with `Esc`, takes the star away again.
+- `o` asks first if the drawing has changes that are not saved. At that
+  question and at the one before quitting, `y` goes ahead without them, `w`
+  saves first and then goes ahead, and any other key stays.
+- Saving under the name of a file that is already there, other than the one
+  the drawing was opened from, asks before it replaces that file.
+- A file that is not a whole drawing is refused, with the line that is
+  wrong and what was expected there: a file cut short (every file ends in
+  the line `end`, and one that does not was not written out in full), a
+  line that makes no sense, a shape that does not fit the canvas, a line
+  end on a box that is not there or not where the end is, a file that is
+  not a drawing, an empty file, a file from a newer version. From the
+  command line minidraw prints the reason and exits with status 1 without
+  taking over the screen. With `o` the reason is in the status line and the
+  drawing that was open stays as it was, unsaved changes included.
+- Saving never leaves half a file: the drawing is written to a new file
+  beside the old one, which is then renamed into its place. If that fails
+  the status line says `Not saved` and why, the old file is untouched, and
+  a quit or an open that the save was part of does not go ahead. The file
+  keeps the permissions it had, and a name that is a link saves to the
+  file it points to.
+- A drawing that is opened is in view, wherever on the canvas it is, with
+  the cursor on its top left corner.
+- What was copied in one drawing can be pasted into the one opened next.
+- `-play` takes a file name too, so a script can be run on a saved drawing
+  and can save one: `minidraw -play 'b<Right*5><Down*2><Enter>hi<Esc>w' a.mdr`.
+
+#### Changed
+
+- `q` asks only when there are changes that are not saved. It used to ask
+  whenever anything was drawn. The question now offers `w` to save first.
+- The reminder of the keys in NORMAL mode lists `w save` and, from 87
+  columns, `o open`. At 80 columns it shows what it did and `w save`; on
+  narrower screens `w save` takes the place of the reminder that used to
+  go next, and `p paste` and the note about Shift need 115 columns where
+  they needed 99.
+- `-canvas` only sizes a new drawing. With a file that is there, which has
+  its own canvas size, it is an error.
+- Started without a terminal, minidraw says so before it looks at the file
+  it was given.
 
 ### Arrows and connectors
 
@@ -226,15 +393,19 @@ As things stand after all of the above.
 
 - An inner box placed in a container's title row has its top edge overwritten
   by the title; leave that row free.
-- Only single-width characters are accepted in text and labels.
+- Terminals do not agree on how wide every emoji is. minidraw measures as
+  current terminals do and cannot ask the terminal it is in; where they
+  differ, that emoji is drawn wrong, though nothing around it is.
+- Marks that take a cell of their own, which Devanagari, Tamil and other
+  scripts of India are written with, are still refused in text and labels.
+- Text written from right to left is shown in the order it is kept, which
+  a terminal that reorders it will show differently.
 - `Esc` ends typing and keeps what was typed, where in the other modes it
   puts things back; there it is `Enter` that keeps. `Ctrl+C` is what puts a
   text or label back.
 - Free text does not wrap; only labels do, since only they have a box to fit.
 - Moving up or down in a text or label goes by the column the caret is in
   now, so a short row on the way pulls it left.
-- `End` on a row that ends in the middle of a word too wide for the box
-  shows the caret at the start of the next row.
 - A title that gets cut because a box was put, moved or pasted inside its
   container shows the `…` but the status line does not say so until the
   container is selected or edited.
@@ -276,4 +447,24 @@ As things stand after all of the above.
   row double, and dashed boxes have solid corners.
 - A mark on a selected box covers a line's join if the line meets the box in
   the middle of a side.
-- No files or export yet.
+- Unsaved work is lost if minidraw is killed, the terminal is closed or the
+  machine goes down: there is no recovery file. Save with `w`.
+- A file changed by another program while it is open in minidraw is
+  replaced by the next save without a question.
+- A drawing with no file yet shows nothing in the status line for its
+  unsaved changes; the star needs a name to stand after. Quitting still
+  asks.
+- A file name is used as it is typed: `.mdr` is not added, and `Tab` does
+  not complete it.
+- File names typed in the editor take single-width characters only. A file
+  whose name has others can be named on the command line; such characters
+  show as `?` in the status line.
+- An error in a file is one line in the status line, cut to the width of
+  the screen; `minidraw FILE` in a shell shows all of it.
+- Comments in a file are not allowed, since they would be lost at the next
+  save.
+- An export in ASCII keeps what was typed, and is meant to: it is only all
+  ASCII if the labels and texts are. Box styles all look the same in it.
+- From the command line the whole drawing is exported; the selection can
+  only be exported in the editor.
+- No SVG export yet.

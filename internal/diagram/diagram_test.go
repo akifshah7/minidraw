@@ -416,7 +416,11 @@ func TestAddRejectsBadShapes(t *testing.T) {
 		{Point{0, 0}, "", false, ErrEmptyText},
 		{Point{0, 0}, " \n ", false, ErrEmptyText},
 		{Point{0, 0}, "tab\there", false, nil},
-		{Point{0, 0}, "漢字", false, nil},
+		{Point{0, 0}, "zero\u200bwidth", false, nil},
+		{Point{0, 0}, "\u0301accent first", false, nil},
+		// Two cells to a character: four cells from 16 on fit, from 17 not.
+		{Point{16, 1}, "漢字", true, nil},
+		{Point{17, 2}, "漢字", false, ErrOutside},
 	}
 	for _, tt := range texts {
 		_, err := d.AddText(tt.at, tt.content)
@@ -425,8 +429,8 @@ func TestAddRejectsBadShapes(t *testing.T) {
 		}
 	}
 
-	if got := len(d.Shapes()); got != 7 {
-		t.Errorf("document has %d shapes, want only the 7 valid ones", got)
+	if got := len(d.Shapes()); got != 8 {
+		t.Errorf("document has %d shapes, want only the 8 valid ones", got)
 	}
 }
 
@@ -502,25 +506,12 @@ func TestContainsAndTopAt(t *testing.T) {
 	}
 }
 
-func TestCellRune(t *testing.T) {
-	for _, r := range "aZ0 ~éßλЖ→─│┼…·░€" {
-		if !CellRune(r) {
-			t.Errorf("CellRune(%q) = false, want true", r)
-		}
-	}
-	for _, r := range []rune{'\n', '\t', 0, 0x1b, 0x7f, '漢', 'か', '한', 'Ａ', '😀', '⚡', 0x0301 /* combining acute */, 0x200b /* zero width space */, 0xfffe} {
-		if CellRune(r) {
-			t.Errorf("CellRune(%q) = true, want false", r)
-		}
-	}
-}
-
 // A raster of part of the canvas must show exactly what that part of a
 // raster of the whole canvas shows, wherever the window is cut.
 func TestRasterWindowMatchesWholeCanvas(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	const w, h = 40, 20
-	for round := 0; round < 200; round++ {
+	for round := 0; round < 1000; round++ {
 		d := New(w, h)
 		for i := 0; i < 8; i++ {
 			a := Point{rng.Intn(w), rng.Intn(h)}
@@ -528,12 +519,12 @@ func TestRasterWindowMatchesWholeCanvas(t *testing.T) {
 			switch rng.Intn(3) {
 			case 0:
 				if box, err := d.AddBox(RectFromCorners(a, b)); err == nil {
-					box.Label = "label\ntwo"
+					box.Label = []string{"label\ntwo", "日本語\nかな", "🚀 cafe\u0301"}[rng.Intn(3)]
 				}
 			case 1:
 				d.AddLine(a, Point{b.X, a.Y}, b)
 			case 2:
-				d.AddText(a, "some text\nmore")
+				d.AddText(a, []string{"some text\nmore", "漢字かな\n한글", "a日b本c語"}[rng.Intn(3)])
 			}
 		}
 		whole := NewRaster(d.Bounds())

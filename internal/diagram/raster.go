@@ -1,6 +1,10 @@
 package diagram
 
-import "strings"
+import (
+	"strings"
+
+	"minidraw/internal/cells"
+)
 
 // Dir is a set of the four directions in which a cell's line continues into
 // its neighbours.
@@ -30,8 +34,15 @@ type Cell struct {
 	Round bool
 	// Head is the direction an arrow head in the cell points in, or 0.
 	Head Dir
-	// Ch is the character written here by a text or label, or 0.
-	Ch rune
+	// Ch is the character written here by a text or label, or 0. If the
+	// character is more than one code point, a letter with an accent or an
+	// emoji in several parts, Ch is the first and Rest the others.
+	Ch   rune
+	Rest string
+	// Half says which half of a character two cells wide is here, if one
+	// is: the left half has the character in Ch and Rest, the right half
+	// has nothing of its own to show.
+	Half Half
 	// Tag is the highest tag among the shapes that touched the cell and
 	// show in it.
 	Tag Tag
@@ -45,6 +56,14 @@ type Cell struct {
 	acrossTag Tag
 }
 
+// Half is the part of a character two cells wide that a cell holds.
+type Half uint8
+
+const (
+	LeftHalf Half = iota + 1
+	RightHalf
+)
+
 // Crossing reports whether the lines in the cell only cross: one passes
 // through it along the row, one along the column, and nothing ends, turns
 // or has an edge here. Such lines are not joined, and the cell shows the
@@ -55,15 +74,32 @@ func (c Cell) Crossing() bool {
 
 // Rune is the character to show: text wins over lines, an arrow head over
 // the line it is on, and lines that meet are joined by the matching corner,
-// tee or cross. Lines that only cross are not joined (see Crossing).
+// tee or cross. Lines that only cross are not joined (see Crossing). It is
+// the first code point of a character that has several, and 0 in the right
+// half of a character two cells wide.
 func (c Cell) Rune() rune {
 	switch {
+	case c.Half == RightHalf:
+		return 0
 	case c.Ch != 0:
 		return c.Ch
 	case c.Head != 0:
 		return arrowHeads[c.Head]
 	}
 	return c.glyph()
+}
+
+// Text is everything the cell shows, as it is written to a terminal: Rune,
+// with the rest of its character. It is empty in the right half of a
+// character two cells wide, which the left half has already shown.
+func (c Cell) Text() string {
+	switch {
+	case c.Half == RightHalf:
+		return ""
+	case c.Ch != 0:
+		return string(c.Ch) + c.Rest
+	}
+	return string(c.Rune())
 }
 
 // arrowHeads are the characters for an arrow head pointing each way. They
@@ -74,7 +110,12 @@ var arrowHeads = [16]rune{North: '▲', East: '►', South: '▼', West: '◄'}
 // Raster is a window onto the canvas that shapes are drawn into. Anything
 // outside the window is clipped.
 type Raster struct {
-	area  Rect
+	area Rect
+	// kept is the area with one more column either side. A character two
+	// cells wide that is half inside the area has its other half there,
+	// so that what becomes of the half inside does not depend on where
+	// the area ends.
+	kept  Rect
 	cells []Cell
 	// boxes are the boxes among the shapes being drawn, bottom first.
 	boxes []*Box
@@ -87,6 +128,8 @@ type Raster struct {
 	// scrolled is a box whose label is shown from row scrollTop on.
 	scrolled  *Box
 	scrollTop int
+	// ascii is set for a picture in ASCII characters (see PlainText).
+	ascii bool
 }
 
 // NewRaster returns an empty raster covering area.
@@ -94,7 +137,8 @@ func NewRaster(area Rect) *Raster {
 	if area.Empty() {
 		return &Raster{area: Rect{X: area.X, Y: area.Y}}
 	}
-	return &Raster{area: area, cells: make([]Cell, area.W*area.H)}
+	kept := Rect{X: area.X - 1, Y: area.Y, W: area.W + 2, H: area.H}
+	return &Raster{area: area, kept: kept, cells: make([]Cell, kept.W*kept.H)}
 }
 
 // ScrollLabel makes Draw show the label of b from its row top on, instead of
@@ -170,19 +214,39 @@ func (r *Raster) Draw(shapes []Shape, mark func(Shape) Tag) {
 // DrawAll adds every shape of the document, unmarked.
 func (r *Raster) DrawAll(d *Document) { r.Draw(d.Shapes(), nil) }
 
-// Mark puts a single character at p, on top of whatever is there.
+// Mark puts a single character, one cell wide, at p, on top of whatever is
+// there.
 func (r *Raster) Mark(p Point, ch rune, tag Tag) {
 	if c := r.cell(p); c != nil {
+		r.wipe(p)
 		c.Ch = ch
 		c.Tag = max(c.Tag, tag)
 	}
+}
+
+// wipe takes away the character at p. If it is half of a character two
+// cells wide the other half goes too, since half a character cannot be
+// shown; what is under it shows again.
+func (r *Raster) wipe(p Point) {
+	c := r.cell(p)
+	if c == nil {
+		return
+	}
+	other := Point{X: p.X + 1, Y: p.Y}
+	if c.Half == RightHalf {
+		other.X = p.X - 1
+	}
+	if o := r.cell(other); o != nil && c.Half != 0 && o.Half != 0 && o.Half != c.Half {
+		o.Ch, o.Rest, o.Half = 0, "", 0
+	}
+	c.Ch, c.Rest, c.Half = 0, "", 0
 }
 
 // At returns the cell at canvas position p, or an empty cell outside the
 // raster's area.
 func (r *Raster) At(p Point) Cell {
 	c := r.cell(p)
-	if c == nil {
+	if c == nil || !r.area.Contains(p) {
 		return Cell{}
 	}
 	out := *c
@@ -198,22 +262,45 @@ func (r *Raster) At(p Point) Cell {
 // spaces removed.
 func (r *Raster) Text() string {
 	var sb strings.Builder
-	row := make([]rune, r.area.W)
-	for y := 0; y < r.area.H; y++ {
-		for x := range row {
-			row[x] = r.cells[y*r.area.W+x].Rune()
-		}
-		sb.WriteString(strings.TrimRight(string(row), " "))
-		sb.WriteByte('\n')
-	}
+	r.text(&sb, 0)
 	return sb.String()
 }
 
+// text writes the raster to sb as Text returns it, with indent spaces in
+// front of every row that has something in it.
+func (r *Raster) text(sb *strings.Builder, indent int) {
+	var row strings.Builder
+	for y := 0; y < r.area.H; y++ {
+		row.Reset()
+		for x := 0; x < r.area.W; x++ {
+			c := r.At(Point{X: r.area.X + x, Y: r.area.Y + y})
+			switch {
+			case c.Half == RightHalf && x == 0, c.Half == LeftHalf && x == r.area.W-1:
+				// The other half is outside the raster.
+				row.WriteByte(' ')
+			case c.Mask == 0 && c.Ch == 0 && c.Half == 0 && c.Head == 0:
+				row.WriteByte(' ')
+			case r.ascii:
+				row.WriteString(c.ASCII())
+			default:
+				row.WriteString(c.Text())
+			}
+		}
+		if line := strings.TrimRight(row.String(), " "); line != "" {
+			for i := 0; i < indent; i++ {
+				sb.WriteByte(' ')
+			}
+			sb.WriteString(line)
+		}
+		sb.WriteByte('\n')
+	}
+}
+
 func (r *Raster) cell(p Point) *Cell {
-	if !r.area.Contains(p) {
+	if !r.kept.Contains(p) {
 		return nil
 	}
-	return &r.cells[(p.Y-r.area.Y)*r.area.W+(p.X-r.area.X)]
+	return &r.cells[(p.Y-r.kept.Y)*r.kept.W+(p.X-r.kept.X)]
 }
 
 // joined reports whether a line that ends on the cell end, coming from the
@@ -325,12 +412,32 @@ func (r *Raster) stroke(a, b Point, tag Tag) {
 }
 
 // write puts the characters of s in a row starting at p, leaving out the
-// ones that are hidden.
+// ones that are hidden. A character two cells wide is hidden if either of
+// its cells is.
 func (r *Raster) write(p Point, s string, tag Tag) {
-	for _, ch := range s {
-		if !r.labelHidden(p) {
-			r.Mark(p, ch, tag)
+	rs := []rune(s)
+	for len(rs) > 0 {
+		n, w := cells.Next(rs)
+		next := Point{X: p.X + 1, Y: p.Y}
+		switch {
+		case w == 1 && !r.labelHidden(p):
+			r.Mark(p, rs[0], tag)
+			if c := r.cell(p); c != nil {
+				c.Rest = string(rs[1:n])
+			}
+		case w == 2 && !r.labelHidden(p) && !r.labelHidden(next):
+			r.wipe(p)
+			r.wipe(next)
+			if c := r.cell(p); c != nil {
+				c.Ch, c.Rest, c.Half = rs[0], string(rs[1:n]), LeftHalf
+				c.Tag = max(c.Tag, tag)
+			}
+			if c := r.cell(next); c != nil {
+				c.Half = RightHalf
+				c.Tag = max(c.Tag, tag)
+			}
 		}
-		p.X++
+		p.X += w
+		rs = rs[n:]
 	}
 }

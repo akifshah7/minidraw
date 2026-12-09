@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"minidraw/internal/diagram"
+	"minidraw/internal/editor"
 	"minidraw/internal/term"
 	"minidraw/internal/vt"
 )
 
 func TestHeadlessPlay(t *testing.T) {
-	hl, err := NewHeadless(diagram.New(100, 50), 30, 6)
+	hl, err := NewHeadless(editor.New(diagram.New(100, 50), 30, 6))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +57,7 @@ func TestHeadlessCheckNoticesDifferences(t *testing.T) {
 		"the cursor hidden":      "\x1b[?25l",
 		"an unknown escape code": "\x1b[5n",
 	} {
-		hl, err := NewHeadless(diagram.New(100, 50), 30, 6)
+		hl, err := NewHeadless(editor.New(diagram.New(100, 50), 30, 6))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +108,9 @@ func startRun(t *testing.T) *fakeHost {
 		result:  make(chan error, 1),
 	}
 	go func() {
-		f.result <- Run(diagram.New(100, 50), Host{In: keysR, Out: f, Size: f.size, Resized: f.resized, Stop: f.stop})
+		// The editor is made for another size than the terminal has: Run
+		// asks the terminal.
+		f.result <- Run(editor.New(diagram.New(100, 50), 20, 5), Host{In: keysR, Out: f, Size: f.size, Resized: f.resized, Stop: f.stop})
 	}()
 	// If the test fails before Run has ended, end it, so no goroutine is
 	// left reading.
@@ -151,9 +154,9 @@ func (f *fakeHost) finish() error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.term.AltScreen() || f.term.BracketedPaste || !f.term.Screen().CursorShown {
-		f.t.Errorf("terminal not given back: alt screen %v, bracketed paste %v, cursor shown %v",
-			f.term.AltScreen(), f.term.BracketedPaste, f.term.Screen().CursorShown)
+	if f.term.AltScreen() || f.term.BracketedPaste || f.term.NoWrap || !f.term.Screen().CursorShown {
+		f.t.Errorf("terminal not given back: alt screen %v, bracketed paste %v, rows kept apart %v, cursor shown %v",
+			f.term.AltScreen(), f.term.BracketedPaste, f.term.NoWrap, f.term.Screen().CursorShown)
 	}
 	if got := f.term.Text(); strings.TrimSpace(got) != "" {
 		f.t.Errorf("the editor drew on the main screen:\n%s", got)
@@ -258,7 +261,7 @@ func TestRunGivesTheScreenBackOnPanic(t *testing.T) {
 				t.Error("Run returned instead of passing the panic on")
 			}
 		}()
-		Run(diagram.New(100, 50), Host{In: keysR, Out: tm, Size: size, Resized: resized})
+		Run(editor.New(diagram.New(100, 50), 80, 8), Host{In: keysR, Out: tm, Size: size, Resized: resized})
 	}()
 	if tm.AltScreen() || tm.BracketedPaste || !tm.Screen().CursorShown {
 		t.Errorf("terminal not given back: alt screen %v, bracketed paste %v, cursor shown %v",

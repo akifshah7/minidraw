@@ -561,9 +561,9 @@ func TestPasteAddsAllOrNothing(t *testing.T) {
 		{"a slanted line", []Shape{good, &Line{Points: []Point{{1, 1}, {3, 2}}}}, ErrLineShape},
 		{"an empty text", []Shape{good, &Text{At: Point{1, 1}, Content: " "}}, ErrEmptyText},
 	}
-	wide := []Shape{good, &Text{At: Point{1, 1}, Content: "漢"}}
-	if copies, err := d.Paste(wide, Point{5, 2}); err == nil || copies != nil || len(d.Shapes()) != 1 {
-		t.Errorf("a text with a wide character: Paste returned %v and %v", names(copies), err)
+	tab := []Shape{good, &Text{At: Point{1, 1}, Content: "a\tb"}}
+	if copies, err := d.Paste(tab, Point{5, 2}); err == nil || copies != nil || len(d.Shapes()) != 1 {
+		t.Errorf("a text with a tab: Paste returned %v and %v", names(copies), err)
 	}
 	for _, tt := range tests {
 		copies, err := d.Paste(tt.shapes, Point{5, 2})
