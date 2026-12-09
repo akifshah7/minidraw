@@ -18,6 +18,7 @@ type grab struct {
 	shapes []diagram.Shape
 	drag   *diagram.Drag
 	cursor diagram.Point // where the cursor was at the start
+	keep   margins       // and what the view kept in sight beyond it
 	dx, dy int           // how far a Move has taken the shapes
 
 	// Resize changes either boxes, all by the same corner, with the cursor
@@ -396,7 +397,7 @@ func (e *Editor) grabSelection() bool {
 		return false
 	}
 	shapes := e.Selected()
-	e.grab = grab{shapes: shapes, drag: e.doc.Drag(shapes), cursor: e.cursor}
+	e.grab = grab{shapes: shapes, drag: e.doc.Drag(shapes), cursor: e.cursor, keep: e.keep}
 	return true
 }
 
@@ -409,7 +410,7 @@ func (e *Editor) release(keep bool) {
 	e.grab, e.mode = grab{}, Normal
 	if !keep {
 		g.drag.Cancel()
-		e.cursor = g.cursor
+		e.cursor, e.keep = g.cursor, g.keep
 		return
 	}
 	e.did("move")

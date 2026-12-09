@@ -216,6 +216,13 @@ const (
 	outsideCanvas = '░'
 )
 
+// margins is how many columns and rows of the canvas are kept in sight
+// beyond the cursor as the view follows it: to its left and its right,
+// above it and below it.
+type margins struct{ left, right, top, bottom int }
+
+var fullMargins = margins{left: marginX, right: marginX, top: marginY, bottom: marginY}
+
 // Editor is one editing session on a document.
 type Editor struct {
 	doc  *diagram.Document
@@ -228,6 +235,12 @@ type Editor struct {
 	// view goes back as near to it as it can when the size changes again,
 	// so that shrinking a window and enlarging it ends where it started.
 	home diagram.Point
+	// keep is what the view keeps in sight beyond the cursor. It is the
+	// full margins unless a click has put the cursor nearer to an edge of
+	// the view than that: the view stays where it is then, and the margin
+	// on that side is what the click left of it, until the cursor is the
+	// full margin away from that edge again (see regain).
+	keep margins
 
 	mode   Mode
 	anchor diagram.Point // first corner or start point while placing
@@ -245,6 +258,9 @@ type Editor struct {
 	// pressing s there again steps to the next shape under the cursor.
 	pickedAt diagram.Point
 	grab     grab
+	// held is what the mouse is in the middle of, between its button
+	// going down and being let go.
+	held held
 	// clip is the clipboard: copies of the shapes last copied or cut, which
 	// are in no document.
 	clip []diagram.Shape
@@ -271,7 +287,7 @@ type Editor struct {
 
 // New returns an editor for doc on a screen of w columns by h rows.
 func New(doc *diagram.Document, w, h int) *Editor {
-	e := &Editor{doc: doc, sel: map[diagram.ID]bool{}, pickedAt: nowhere, files: disk}
+	e := &Editor{doc: doc, keep: fullMargins, sel: map[diagram.ID]bool{}, pickedAt: nowhere, files: disk}
 	// The drawing is in no file yet, so all that is in it is unsaved.
 	e.filing = &filing{saved: diagram.New(doc.Bounds().W, doc.Bounds().H).Encode()}
 	e.Resize(w, h)
@@ -300,12 +316,26 @@ func (e *Editor) Size() (w, h int) { return e.w, e.h }
 func (e *Editor) Resize(w, h int) {
 	e.w, e.h = max(w, 0), max(h, 0)
 	e.view = e.follow(e.home)
+	e.regain()
 }
 
-// HandleKey acts on one key press.
+// HandleKey acts on one key press, or on one thing the mouse did.
 func (e *Editor) HandleKey(k input.Key) {
 	if e.quit || k.Code == input.Unknown {
 		return
+	}
+	var mouse func()
+	switch k.Code {
+	case input.Press, input.Drag, input.Release:
+		// What the mouse does that means nothing is passed over like a
+		// key that has no meaning, and the message that is up stays.
+		if mouse = e.mouseDoes(k); mouse == nil {
+			return
+		}
+	default:
+		// A key takes over from the mouse: what the mouse does next is
+		// not the rest of a click or a drag that began before the key.
+		e.held = held{}
 	}
 	e.msg = ""
 	if e.mode == Normal {
@@ -314,6 +344,25 @@ func (e *Editor) HandleKey(k input.Key) {
 		e.record("", false)
 		e.hist.before, e.hist.doing = e.place(), ""
 	}
+	if mouse != nil {
+		mouse()
+	} else {
+		e.modeKey(k)
+	}
+	if e.mode == Normal {
+		// Whatever the keys since the last time have changed is one step
+		// for undo.
+		e.record(e.hist.doing, false)
+	}
+	if view := e.follow(e.view); view != e.view {
+		// The user scrolled, so this is where they now want to be.
+		e.view, e.home = view, view
+	}
+	e.regain()
+}
+
+// modeKey acts on a key as the mode the editor is in takes it.
+func (e *Editor) modeKey(k input.Key) {
 	switch e.mode {
 	case Normal:
 		e.normalKey(k)
@@ -337,15 +386,6 @@ func (e *Editor) HandleKey(k input.Key) {
 		e.exportKey(k)
 	case SaveAs, OpenFile, ExportTo, Spacing:
 		e.promptKey(k)
-	}
-	if e.mode == Normal {
-		// Whatever the keys since the last time have changed is one step
-		// for undo.
-		e.record(e.hist.doing, false)
-	}
-	if view := e.follow(e.view); view != e.view {
-		// The user scrolled, so this is where they now want to be.
-		e.view, e.home = view, view
 	}
 }
 
@@ -602,23 +642,61 @@ func (e *Editor) follow(from diagram.Point) diagram.Point {
 	vw, vh := e.viewSize()
 	c, b := e.caret(), e.doc.Bounds()
 	return diagram.Point{
-		X: scrollAxis(from.X, c.X, vw, b.W, marginX),
-		Y: scrollAxis(from.Y, c.Y, vh, b.H, marginY),
+		X: scrollAxis(from.X, c.X, vw, b.W, e.keep.left, e.keep.right),
+		Y: scrollAxis(from.Y, c.Y, vh, b.H, e.keep.top, e.keep.bottom),
 	}
 }
 
-func scrollAxis(origin, pos, size, limit, margin int) int {
+// scrollAxis moves origin, the first of the size cells in view, just far
+// enough to have pos in view with before cells in sight ahead of it on the
+// one side and after on the other, and not past either end of limit cells.
+func scrollAxis(origin, pos, size, limit, before, after int) int {
 	if size <= 0 {
 		return origin
 	}
-	margin = min(margin, (size-1)/2)
-	if pos < origin+margin {
-		origin = pos - margin
+	before, after = min(before, (size-1)/2), min(after, (size-1)/2)
+	if pos < origin+before {
+		origin = pos - before
 	}
-	if pos > origin+size-1-margin {
-		origin = pos - (size - 1 - margin)
+	if pos > origin+size-1-after {
+		origin = pos - (size - 1 - after)
 	}
 	return max(min(origin, limit-size), 0)
+}
+
+// room is how much of the full margins is in sight beyond the caret on
+// each side, in the view as it is.
+func (e *Editor) room() margins {
+	vw, vh := e.viewSize()
+	c := e.caret()
+	of := func(full, cells int) int { return max(min(full, cells), 0) }
+	return margins{
+		left:   of(marginX, c.X-e.view.X),
+		right:  of(marginX, e.view.X+vw-1-c.X),
+		top:    of(marginY, c.Y-e.view.Y),
+		bottom: of(marginY, e.view.Y+vh-1-c.Y),
+	}
+}
+
+// regain puts a margin that a click has cut down back to what it always
+// is, once that much is in sight beyond the caret again, or as much as a
+// small screen ever has. Until then the view keeps still while the cursor
+// stays in it, and goes a cell at a time when the cursor leaves it.
+func (e *Editor) regain() {
+	vw, vh := e.viewSize()
+	now := e.room()
+	back := func(kept, inSight, full, size int) int {
+		if inSight >= min(full, (size-1)/2) {
+			return full
+		}
+		return kept
+	}
+	e.keep = margins{
+		left:   back(e.keep.left, now.left, marginX, vw),
+		right:  back(e.keep.right, now.right, marginX, vw),
+		top:    back(e.keep.top, now.top, marginY, vh),
+		bottom: back(e.keep.bottom, now.bottom, marginY, vh),
+	}
 }
 
 // Frame returns what the screen should show now.

@@ -43,6 +43,12 @@ var named = map[string]Key{
 //	<S-Right> <C-Up>     with Shift, Ctrl or Alt (A-) held; they combine
 //	<C-c> <A-Enter>      Ctrl or Alt with a letter or a named key
 //	<Right*12>           the same key twelve times
+//	<Click 12,5>         the left mouse button pressed and let go on column
+//	                     12, row 5 of the screen, counted from 0,0 in the
+//	                     top left corner
+//	<Press 12,5>         the button going down there, <Drag 13,5> the mouse
+//	<Drag 13,5>          moved to a cell with the button held, and
+//	<Release 13,5>       <Release 13,5> the button let go
 //	<Resize 100x30>      the screen becomes 100 columns by 30 rows
 //
 // Names are not case-sensitive. Line breaks in the script are ignored, so a
@@ -106,6 +112,36 @@ func parseTag(tag string) ([]Step, error) {
 			return bad("modifiers are S-, C- and A-")
 		}
 		name = name[2:]
+	}
+
+	// What the mouse does, each with the cell it does it on. A click is
+	// two keys: the button goes down and is let go.
+	var mouse []Code
+	what, cell, _ := strings.Cut(name, " ")
+	switch strings.ToLower(what) {
+	case "click":
+		mouse = []Code{Press, Release}
+	case "press":
+		mouse = []Code{Press}
+	case "drag":
+		mouse = []Code{Drag}
+	case "release":
+		mouse = []Code{Release}
+	}
+	if mouse != nil {
+		xs, ys, _ := strings.Cut(cell, ",")
+		x, errX := strconv.Atoi(strings.TrimSpace(xs))
+		y, errY := strconv.Atoi(strings.TrimSpace(ys))
+		if errX != nil || errY != nil || x < 0 || y < 0 {
+			return bad("the mouse is written <Click COLUMN,ROW>, and <Press>, <Drag> and <Release> likewise, counted from 0,0 in the top left corner of the screen")
+		}
+		var steps []Step
+		for ; count > 0; count-- {
+			for _, code := range mouse {
+				steps = append(steps, Step{Key: Key{Code: code, X: x, Y: y, Mod: mod}})
+			}
+		}
+		return steps, nil
 	}
 
 	k, ok := named[strings.ToLower(name)]

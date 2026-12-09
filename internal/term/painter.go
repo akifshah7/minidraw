@@ -15,9 +15,17 @@ import (
 // terminal going on to the next row at the end of one: every row is
 // written to where it belongs, and a character that the terminal takes for
 // wider than the editor does (see Paint) must not spill into the row below.
+//
+// Enter asks for the mouse to be reported as well: a button going down or
+// being let go (1000), the mouse moving to another cell while a button is
+// held (1002), and all of it with the cell written out in digits (1006),
+// which has no limit on the column as the older form has. A terminal that
+// knows 1002 reports buttons for it alone; 1000 is for one that does not,
+// where a click still works. Leave takes them all back, or the shell would
+// be sent a report at every click.
 const (
-	Enter = "\x1b[?1049h\x1b[?2004h\x1b[?7l\x1b[2J\x1b[H"
-	Leave = "\x1b[0m\x1b[?7h\x1b[?2004l\x1b[?25h\x1b[?1049l"
+	Enter = "\x1b[?1049h\x1b[?2004h\x1b[?7l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[2J\x1b[H"
+	Leave = "\x1b[0m\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[?2004l\x1b[?25h\x1b[?1049l"
 )
 
 // Painter brings a terminal in line with a Screen, writing only the parts

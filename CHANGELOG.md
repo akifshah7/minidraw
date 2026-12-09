@@ -4,6 +4,123 @@ What changed, newest first. [FEATURES.md](FEATURES.md) has the whole plan.
 
 ## Unreleased
 
+### Mouse: a click selects, a drag moves or resizes
+
+The first of the mouse: a click on a shape selects it, dragging it moves
+it, and dragging a box by a corner resizes it.
+
+#### Added
+
+- Pressing the left button on a corner of a box and moving the mouse
+  resizes the box, as `r` and the arrow keys do. The status line reads
+  RESIZE and shows the size, the corner goes with the mouse and the
+  opposite corner stays, lines attached to the box follow, and letting
+  the button go finishes the resize as `Enter` does, as one step for
+  `u`. `Esc` while the button is down puts everything back, an arrow
+  key moves the corner on and `Tab` goes to the next one.
+- The corners are the four corner cells of a box that is selected, or
+  that the button going down selects. Every other cell of the box moves
+  it, as before. With several boxes selected the same corner of each
+  goes by as much. A selection with a group in it is resized as one, by
+  a corner of a box that is also a corner of the area the selection
+  takes up; a drag by another corner of its boxes moves it.
+- The corner stops where `r` stops it: the box stays at least 2 by 2
+  and on the canvas, so the mouse going past the opposite corner does
+  not turn the box over. The status line says so, and says when the
+  label no longer fits. With the grid on, the corner lands on the grid
+  line or guide nearest to the mouse, and from half way between two on
+  the one further right or down.
+- Pressing the left button on a shape and moving the mouse moves the
+  shape, as `m` and the arrow keys do. The status line reads MOVE and
+  shows how far it has gone, lines attached to it follow, and letting
+  the button go finishes the move as `Enter` does: line ends that have
+  come to lie on a box are attached, and the move is one step for `u`.
+  `Esc` while the button is down puts everything back.
+- What is dragged is what is selected. The button going down on a shape
+  that is not selected selects it, so it can be dragged at once. On a
+  shape that is selected it changes nothing, so several selected shapes
+  are dragged by any one of them, and a shape under another, reached by
+  a second click, is dragged and not the one on top. If the mouse does
+  not leave the cell, it is a click, and picks when the button is let
+  go.
+- The shape goes as far as the mouse is from where the button went down,
+  whatever the terminal reports on the way: cells left out when the
+  mouse is fast, or the same cell twice. It stops at the edge of the
+  canvas, or where a line attached to a box needs its cell beside it,
+  the status line says so, and it comes away when the mouse comes back.
+  A drag there and back is no change.
+- With the grid on, what is dragged lands where the arrow keys would
+  take it, on the grid line or guide nearest to the mouse, and from half
+  way between two on the one further right or down. With the mouse back
+  in the column or row it set out from, the shape is back in its own.
+- A drag does not scroll. The cursor is under the mouse, or on the
+  nearest cell of the canvas when the mouse is on the status line, the
+  rulers or beyond the canvas.
+- A key pressed during a drag takes over from the mouse: `Esc` and
+  `Enter` end the move, an arrow key moves the shapes on, and the mouse
+  is passed over until its button goes down again.
+- In a key script a drag is written as the terminal reports it:
+  `<Press 12,5><Drag 13,5><Drag 14,6><Release 14,6>`.
+
+- A click with the left mouse button on a shape selects it, the same as
+  `s` with the cursor there. The cursor goes to the cell that was
+  clicked. Where shapes are on top of each other the one that shows is
+  picked, and a second click in the same place steps to the next one
+  underneath, with the same words in the status line: `Box "api": 1 of 2
+  here, s again for the next`. `s` goes on from a click and a click from
+  `s`. A group is picked whole, and a locked shape is not picked: the
+  status line says that it is locked.
+- A click on empty canvas moves the cursor there and leaves the
+  selection as it is, so the next shape can be begun where the mouse is.
+- A click does not scroll. The shape stays under the mouse also where
+  the click is in the first or last columns or rows of the window, where
+  moving the cursor there with the keys would have had the view go along.
+  From such a cell the view follows the cursor a cell at a time, and
+  once the cursor has four columns or two rows in sight on that side
+  again, it follows as it always does.
+- Undo and redo put the view back exactly as it was also where a click
+  had left the cursor at the edge of it.
+- In a key script a click is `<Click 12,5>`: column 12, row 5 of the
+  screen, counted from `0,0` in the top left corner, so
+  `minidraw -play` and the tests can click. It is sent as a terminal
+  reports a click, the button down and the button let go, and decoded
+  like any other input.
+- Nothing else the mouse does has a meaning yet, and none of it changes
+  anything, the message in the status line included: the button going
+  down outside NORMAL mode, on the status line or the rulers, or with
+  Ctrl, Alt or Shift held, a drag that begins on no shape, the other
+  buttons, the wheel. A terminal that reports the mouse in the older
+  form only is understood as well.
+
+#### Changed
+
+- While minidraw runs, the terminal reports the mouse to it, its
+  buttons and where it goes while one is held, instead of selecting text
+  by itself; in most terminals holding Shift still selects. Reporting is
+  turned off again on quit, on a kill signal and on a crash, with the
+  rest of what the terminal is given back with.
+- `Esc` in a move or a resize with the keys, begun where a click had put
+  the cursor at the edge of the view, puts the view back as it was along
+  with the cursor.
+- The terminal emulator of the tests knows the three requests for mouse
+  reports (`Mouse`, `MouseDrag`, `MouseSGR`) and no longer lists them as
+  unknown.
+- A drag that begins on the corner cell of a box resizes it. Before
+  corners were taken hold of, it moved the box like a drag from any
+  other cell of it.
+
+#### Fixed
+
+- `TestFilesOnARealTerminal` failed in most runs, with nothing wrong in
+  the program. Its last step opens a file that is cut short and looks
+  for `line 4: not written out in full` on a screen of 80 columns. The
+  message begins with the name of the file, in a folder that has
+  another name every run, and with a name of the usual length the
+  terminal broke the line between `line 4` and the colon. The test now
+  looks for the message, the name of the file included, without its
+  spaces and line breaks, so it does not matter where the line is
+  broken.
+
 ### Tests of random cases on a list of seeds
 
 The tests that make up their own cases are run on the same seeds every
@@ -796,3 +913,29 @@ As things stand after all of the above.
 - From the command line the whole drawing is exported; the selection can
   only be exported in the editor.
 - No SVG export yet.
+- The mouse only selects, moves and resizes boxes, and only from NORMAL
+  mode: there is no drawing or marking an area with it, no wheel, no
+  click to add to the selection, and a click while a shape is placed or
+  a text is typed does nothing.
+- Only the corner cell itself resizes a box; the cells next to it move
+  it. A box of 2 by 2 is all corners, so the mouse cannot move it; `m`
+  does.
+- The mouse does not move the end or a corner of a line: a line is
+  dragged whole, and `r` moves one of its points.
+- While a corner is dragged, the cursor is under the mouse and not on
+  the corner, which is beside it when the corner has stopped short or
+  has landed on a grid line.
+- A group can be resized with the mouse only where a box of it has a
+  corner on a corner of the area the group takes up; `r` resizes any
+  group.
+- A drag does not scroll, so a shape can only be dragged to a place that
+  is on screen; `m` and the arrow keys take it further.
+- If the terminal does not report that the button was let go, as when
+  that happens outside its window, the move or resize stays on until
+  `Enter`, `Esc` or the next time the button is let go.
+- On the grid, where there is no room to go to the line nearest the
+  mouse, what is dragged goes from line to line towards it as far as
+  there is room and may stop some lines short.
+- While minidraw runs, text on screen cannot be selected with the mouse
+  the way the terminal usually lets it; most terminals do it with Shift
+  held. There is no option to leave the mouse to the terminal.

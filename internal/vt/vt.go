@@ -53,6 +53,11 @@ type Terminal struct {
 	// BracketedPaste is whether the program asked for pasted text to be
 	// marked.
 	BracketedPaste bool
+	// Mouse is whether the program asked for mouse buttons to be reported,
+	// MouseDrag whether it asked for the mouse moving with a button held
+	// to be, and MouseSGR whether it asked for the reports with the cell
+	// written out in digits (ESC [ < button ; column ; row M).
+	Mouse, MouseDrag, MouseSGR bool
 	// Unhandled lists the escape sequences that were not understood.
 	Unhandled []string
 
@@ -291,6 +296,12 @@ func (t *Terminal) control(params string, final byte) {
 				t.NoWrap = !on
 			case 25:
 				t.shown = on
+			case 1000:
+				t.Mouse = on
+			case 1002:
+				t.MouseDrag = on
+			case 1006:
+				t.MouseSGR = on
 			case 1049:
 				t.switchScreen(on)
 			case 2004:

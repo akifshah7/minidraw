@@ -146,8 +146,79 @@ func (d *Decoder) csi(final bool) (Key, int, bool) {
 		case "4", "8":
 			return Key{Code: End}, i + 1, true
 		}
+	case 'M', 'm':
+		if i == 2 && b[i] == 'M' {
+			// The report of a terminal that does not know the form asked
+			// for: three bytes follow, each 32 more than its number. They
+			// are taken with it, or they would be read as three keys.
+			if len(b) < i+4 {
+				if final {
+					return Key{}, len(b), false
+				}
+				return Key{}, 0, false
+			}
+			// This form has no number for a button let go, only 3 in
+			// place of the button, whichever it was.
+			button, press := int(b[i+1])-32, true
+			if button&(3|mouseMoved|mouseWheel) == 3 {
+				button, press = button&^3, false
+			}
+			return mouse(button, int(b[i+2])-32, int(b[i+3])-32, press), i + 4, true
+		}
+		if rest, ok := strings.CutPrefix(params[0], "<"); ok && len(params) == 3 {
+			button, err := strconv.Atoi(rest)
+			x, errX := strconv.Atoi(params[1])
+			y, errY := strconv.Atoi(params[2])
+			if err == nil && errX == nil && errY == nil {
+				return mouse(button, x, y, b[i] == 'M'), i + 1, true
+			}
+		}
 	}
 	return Key{Code: Unknown}, i + 1, true
+}
+
+// The bits a mouse report adds to the number of its button: for the
+// modifier keys held, for a report that the mouse has moved, and for the
+// wheel.
+const (
+	mouseShift = 4
+	mouseAlt   = 8
+	mouseCtrl  = 16
+	mouseMoved = 32
+	mouseWheel = 64
+)
+
+// mouse reads one report of the mouse: button is the number of the button
+// with the bits for modifiers, movement and the wheel, x and y are the
+// column and row counted from 1, and press is false for a button let go.
+// The left button, number 0, going down is a Press, the mouse moving with
+// it held is a Drag, and the button let go is a Release. Everything else
+// a mouse reports is a key the editor has no use for: the other buttons,
+// the wheel, movement with no button held.
+func mouse(button, x, y int, press bool) Key {
+	k := Key{X: x - 1, Y: y - 1}
+	switch what := button &^ (mouseShift | mouseAlt | mouseCtrl); {
+	case x < 1 || y < 1:
+		return Key{Code: Unknown}
+	case press && what == 0:
+		k.Code = Press
+	case press && what == mouseMoved:
+		k.Code = Drag
+	case !press && what == 0:
+		k.Code = Release
+	default:
+		return Key{Code: Unknown}
+	}
+	if button&mouseShift != 0 {
+		k.Mod |= Shift
+	}
+	if button&mouseAlt != 0 {
+		k.Mod |= Alt
+	}
+	if button&mouseCtrl != 0 {
+		k.Mod |= Ctrl
+	}
+	return k
 }
 
 func arrow(final byte, mod Mod) Key {

@@ -4,7 +4,8 @@ import "fmt"
 
 // Encode returns the bytes an xterm-style terminal sends for k, so that a
 // scripted key can go through the same decoding as a real one. Keys a
-// terminal cannot send encode to nothing.
+// terminal cannot send encode to nothing. What the mouse does is encoded
+// as a terminal reports it with mouse reporting on (term.Enter).
 func Encode(k Key) []byte {
 	alt := func(b ...byte) []byte {
 		if k.Mod&Alt != 0 {
@@ -34,6 +35,27 @@ func Encode(k Key) []byte {
 			return nil
 		}
 		return []byte("\x1b[3~")
+	case Press, Drag, Release:
+		if k.X < 0 || k.Y < 0 {
+			return nil
+		}
+		button, final := 0, 'M'
+		switch k.Code {
+		case Drag:
+			button = mouseMoved
+		case Release:
+			final = 'm'
+		}
+		if k.Mod&Shift != 0 {
+			button |= mouseShift
+		}
+		if k.Mod&Alt != 0 {
+			button |= mouseAlt
+		}
+		if k.Mod&Ctrl != 0 {
+			button |= mouseCtrl
+		}
+		return fmt.Appendf(nil, "\x1b[<%d;%d;%d%c", button, k.X+1, k.Y+1, final)
 	}
 
 	// The remaining keys are single bytes or characters. Shift is already

@@ -30,6 +30,21 @@ func TestDecode(t *testing.T) {
 		{"home and end", "\x1b[H\x1b[F\x1bOH\x1bOF\x1b[1~\x1b[4~\x1b[7~\x1b[8~", []Key{{Code: Home}, {Code: End}, {Code: Home}, {Code: End}, {Code: Home}, {Code: End}, {Code: Home}, {Code: End}}},
 		{"ctrl home", "\x1b[1;5H", []Key{{Code: Home, Mod: Ctrl}}},
 		{"keys the editor has no use for", "\x1b[5~\x1b[6~\x1b[Z\x1bOP\x00a", []Key{{}, {}, {}, {}, {}, Char('a')}},
+		{"mouse button down", "\x1b[<0;13;6M", []Key{{Code: Press, X: 12, Y: 5}}},
+		{"mouse button down in the top left corner", "a\x1b[<0;1;1Mb", []Key{Char('a'), {Code: Press}, Char('b')}},
+		{"mouse button down far to the right", "\x1b[<0;400;200M", []Key{{Code: Press, X: 399, Y: 199}}},
+		{"click", "\x1b[<0;13;6M\x1b[<0;13;6m", []Key{{Code: Press, X: 12, Y: 5}, {Code: Release, X: 12, Y: 5}}},
+		// What a terminal sent for a short drag, one cell reported twice.
+		{"drag", "\x1b[<0;31;9M\x1b[<32;32;9M\x1b[<32;32;9M\x1b[<32;33;9M\x1b[<32;34;9M\x1b[<0;34;9m", []Key{
+			{Code: Press, X: 30, Y: 8}, {Code: Drag, X: 31, Y: 8}, {Code: Drag, X: 31, Y: 8}, {Code: Drag, X: 32, Y: 8}, {Code: Drag, X: 33, Y: 8}, {Code: Release, X: 33, Y: 8}}},
+		{"mouse with ctrl, alt and shift", "\x1b[<16;2;3M\x1b[<8;2;3M\x1b[<28;2;3M\x1b[<48;2;3M\x1b[<4;2;3m", []Key{
+			{Code: Press, X: 1, Y: 2, Mod: Ctrl}, {Code: Press, X: 1, Y: 2, Mod: Alt}, {Code: Press, X: 1, Y: 2, Mod: Shift | Alt | Ctrl},
+			{Code: Drag, X: 1, Y: 2, Mod: Ctrl}, {Code: Release, X: 1, Y: 2, Mod: Shift}}},
+		{"what else a mouse reports", "\x1b[<1;2;3M\x1b[<2;2;3M\x1b[<1;2;3m\x1b[<33;2;3M\x1b[<35;2;3M\x1b[<64;2;3M\x1b[<65;2;3M\x1b[<32;2;3mx", []Key{{}, {}, {}, {}, {}, {}, {}, {}, Char('x')}},
+		{"mouse report that is not one", "\x1b[<0;2M\x1b[<0;0;3M\x1b[<;2;3M\x1b[<0;2;3;4M\x1b[0;2;3Mx", []Key{{}, {}, {}, {}, {}, Char('x')}},
+		{"mouse as an older terminal reports it", "\x1b[M -&\x1b[M@.&\x1b[M#.&x", []Key{{Code: Press, X: 12, Y: 5}, {Code: Drag, X: 13, Y: 5}, {Code: Release, X: 13, Y: 5}, Char('x')}},
+		{"older report of another button, of the wheel and of movement with no button", "\x1b[M!-&\x1b[M`-&\x1b[MC-&x", []Key{{}, {}, {}, Char('x')}},
+		{"older report beyond column 95", "\x1b[M \xf0&x", []Key{{Code: Press, X: 207, Y: 5}, Char('x')}},
 		{"paste", "a\x1b[200~two\r\nlines \x1b[A\x1b[201~b", []Key{Char('a'), {Code: Paste, Text: "two\r\nlines \x1b[A"}, Char('b')}},
 		{"empty paste", "\x1b[200~\x1b[201~", []Key{{Code: Paste}}},
 		{"invalid utf-8 is dropped", "a\xff\xfeb", []Key{Char('a'), Char('b')}},
@@ -80,7 +95,7 @@ func TestDecodeLoneEscNeedsFlush(t *testing.T) {
 }
 
 func TestFlushDropsFragmentsButKeepsPaste(t *testing.T) {
-	for _, frag := range []string{"\x1b[", "\x1b[1;", "\xe2\x86", "\x1b\xe2"} {
+	for _, frag := range []string{"\x1b[", "\x1b[1;", "\xe2\x86", "\x1b\xe2", "\x1b[<0;13", "\x1b[M", "\x1b[M -"} {
 		var d Decoder
 		if got := d.Feed([]byte(frag)); len(got) != 0 {
 			t.Errorf("Feed(%q) = %+v, want nothing yet", frag, got)
@@ -127,6 +142,10 @@ func TestEncodeRoundTrip(t *testing.T) {
 	}
 	keys = append(keys, Key{Code: Esc}, Key{Code: Delete}, Key{Code: Home}, Key{Code: End}, Key{Code: End, Mod: Shift},
 		Key{Code: Paste, Text: "pasted\ntext"})
+	for _, code := range []Code{Press, Drag, Release} {
+		keys = append(keys, Key{Code: code}, Key{Code: code, X: 12, Y: 5}, Key{Code: code, X: 399, Y: 199},
+			Key{Code: code, X: 3, Y: 4, Mod: Ctrl}, Key{Code: code, X: 3, Y: 4, Mod: Shift | Alt})
+	}
 
 	for _, k := range keys {
 		b := Encode(k)
@@ -150,6 +169,9 @@ func TestEncodeRoundTrip(t *testing.T) {
 		{Code: Esc, Mod: Alt},
 		{Code: Delete, Mod: Shift},
 		{Code: Rune, Rune: '\n'},
+		{Code: Press, X: -1, Y: 2},
+		{Code: Drag, X: 1, Y: -2},
+		{Code: Release, X: -1, Y: -1},
 		{Code: Unknown},
 	} {
 		if b := Encode(k); len(b) != 0 {
@@ -162,7 +184,7 @@ func TestEncodeRoundTrip(t *testing.T) {
 // get it stuck holding input.
 func TestDecodeGarbage(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
-	alphabet := []byte("\x1b\x1b\x1b[[O;~0125AaZ\r\x7f\xe2\x86\x92\xff\x00")
+	alphabet := []byte("\x1b\x1b\x1b[[O;~0125AaZ\r\x7f\xe2\x86\x92\xff\x00<<MMm")
 	for round := 0; round < 2000; round++ {
 		var d Decoder
 		for i := 0; i < 20; i++ {
@@ -199,6 +221,10 @@ func TestParseScript(t *testing.T) {
 		{"<Right*3>", []Step{key(Key{Code: Right}), key(Key{Code: Right}), key(Key{Code: Right})}},
 		{"<S-Down*2><x*2>", []Step{key(Key{Code: Down, Mod: Shift}), key(Key{Code: Down, Mod: Shift}), key(Char('x')), key(Char('x'))}},
 		{"<Resize 100x30>q", []Step{{Resize: true, W: 100, H: 30}, key(Char('q'))}},
+		{"<Click 12,5>s", []Step{key(Key{Code: Press, X: 12, Y: 5}), key(Key{Code: Release, X: 12, Y: 5}), key(Char('s'))}},
+		{"<click 0, 0><C-Click 3,4>", []Step{key(Key{Code: Press}), key(Key{Code: Release}), key(Key{Code: Press, X: 3, Y: 4, Mod: Ctrl}), key(Key{Code: Release, X: 3, Y: 4, Mod: Ctrl})}},
+		{"<Click 7,2*2>", []Step{key(Key{Code: Press, X: 7, Y: 2}), key(Key{Code: Release, X: 7, Y: 2}), key(Key{Code: Press, X: 7, Y: 2}), key(Key{Code: Release, X: 7, Y: 2})}},
+		{"<Press 3,4><Drag 4,4><drag 5,4*2><A-Release 5,4>", []Step{key(Key{Code: Press, X: 3, Y: 4}), key(Key{Code: Drag, X: 4, Y: 4}), key(Key{Code: Drag, X: 5, Y: 4}), key(Key{Code: Drag, X: 5, Y: 4}), key(Key{Code: Release, X: 5, Y: 4, Mod: Alt})}},
 		{"é→", []Step{key(Char('é')), key(Char('→'))}},
 	}
 	for _, tt := range tests {
@@ -219,6 +245,16 @@ func TestParseScript(t *testing.T) {
 		{"<C-Enter>", "cannot send"},
 		{"<Resize 0x10>", "WIDTHxHEIGHT"},
 		{"<Resize big>", "WIDTHxHEIGHT"},
+		{"<Click>", "<Click>"},
+		{"<Click 3>", "COLUMN,ROW"},
+		{"<Click 3,>", "COLUMN,ROW"},
+		{"<Click -1,2>", "COLUMN,ROW"},
+		{"<Click a,b>", "COLUMN,ROW"},
+		{"<Click 3,4,5>", "COLUMN,ROW"},
+		{"<Press>", "COLUMN,ROW"},
+		{"<Drag 3>", "COLUMN,ROW"},
+		{"<Release x,1>", "COLUMN,ROW"},
+		{"<Presss 3,4>", "unknown key name"},
 	}
 	for _, tt := range bad {
 		got, err := ParseScript(tt.in)

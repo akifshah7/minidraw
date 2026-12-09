@@ -109,7 +109,7 @@ func (e *Editor) Open(name string) error {
 	// there, as it did when the drawing was begun, and otherwise where the
 	// drawing is, since a screen of blank canvas would look like a file
 	// with nothing in it.
-	e.cursor, e.home = diagram.Point{}, diagram.Point{}
+	e.cursor, e.home, e.keep = diagram.Point{}, diagram.Point{}, fullMargins
 	if shapes := doc.Shapes(); len(shapes) > 0 {
 		all := diagram.Extent(shapes)
 		e.cursor = diagram.Point{X: all.X, Y: all.Y}

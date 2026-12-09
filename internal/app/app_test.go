@@ -158,6 +158,9 @@ func (f *fakeHost) finish() error {
 		f.t.Errorf("terminal not given back: alt screen %v, bracketed paste %v, rows kept apart %v, cursor shown %v",
 			f.term.AltScreen(), f.term.BracketedPaste, f.term.NoWrap, f.term.Screen().CursorShown)
 	}
+	if f.term.Mouse || f.term.MouseDrag || f.term.MouseSGR {
+		f.t.Errorf("terminal not given back: it still reports the mouse (buttons %v, dragging %v, with the cell in digits %v)", f.term.Mouse, f.term.MouseDrag, f.term.MouseSGR)
+	}
 	if got := f.term.Text(); strings.TrimSpace(got) != "" {
 		f.t.Errorf("the editor drew on the main screen:\n%s", got)
 	}
@@ -172,6 +175,12 @@ func TestRunUntilQuit(t *testing.T) {
 	f.send("b\x1b[C\x1b[C\x1b[C\x1b[B\x1b[B\rok\x1b")
 	f.waitFor("the box", func(tm *vt.Terminal) bool {
 		return strings.HasPrefix(tm.Text(), "┌──┐\n│ok│\n└──┘\n") && strings.Contains(tm.Text(), " NORMAL  3,2")
+	})
+	// A click on the corner of the box, arriving in two pieces.
+	f.send("\x1b[<0;1;")
+	f.send("1M\x1b[<0;1;1m")
+	f.waitFor("the box selected", func(tm *vt.Terminal) bool {
+		return strings.HasPrefix(tm.Text(), "┌◆─┐\n◆ok◆\n└◆─┘\n") && strings.Contains(tm.Text(), " NORMAL  0,0  1 selected")
 	})
 	f.send("q")
 	f.waitFor("the question", func(tm *vt.Terminal) bool { return strings.Contains(tm.Text(), "Quit anyway?") })
@@ -263,8 +272,8 @@ func TestRunGivesTheScreenBackOnPanic(t *testing.T) {
 		}()
 		Run(editor.New(diagram.New(100, 50), 80, 8), Host{In: keysR, Out: tm, Size: size, Resized: resized})
 	}()
-	if tm.AltScreen() || tm.BracketedPaste || !tm.Screen().CursorShown {
-		t.Errorf("terminal not given back: alt screen %v, bracketed paste %v, cursor shown %v",
-			tm.AltScreen(), tm.BracketedPaste, tm.Screen().CursorShown)
+	if tm.AltScreen() || tm.BracketedPaste || tm.Mouse || tm.MouseDrag || tm.MouseSGR || !tm.Screen().CursorShown {
+		t.Errorf("terminal not given back: alt screen %v, bracketed paste %v, mouse reports %v, %v and %v, cursor shown %v",
+			tm.AltScreen(), tm.BracketedPaste, tm.Mouse, tm.MouseDrag, tm.MouseSGR, tm.Screen().CursorShown)
 	}
 }

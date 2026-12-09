@@ -102,6 +102,18 @@ func TestStylesAndModes(t *testing.T) {
 	if s := vt.Screen(); s.CursorShown || !vt.AltScreen() || !vt.BracketedPaste {
 		t.Errorf("after setting modes: cursor shown %v, alt screen %v, bracketed paste %v", s.CursorShown, vt.AltScreen(), vt.BracketedPaste)
 	}
+	if vt.Mouse || vt.MouseDrag || vt.MouseSGR {
+		t.Errorf("mouse reports %v, of dragging %v, in digits %v, before any was asked for", vt.Mouse, vt.MouseDrag, vt.MouseSGR)
+	}
+	if vt.Write([]byte("\x1b[?1000h\x1b[?1002h\x1b[?1006h")); !vt.Mouse || !vt.MouseDrag || !vt.MouseSGR {
+		t.Errorf("after ESC [ ? 1000 h, 1002 h and 1006 h: mouse reports %v, of dragging %v, in digits %v", vt.Mouse, vt.MouseDrag, vt.MouseSGR)
+	}
+	if vt.Write([]byte("\x1b[?1002l")); !vt.Mouse || vt.MouseDrag || !vt.MouseSGR {
+		t.Errorf("after ESC [ ? 1002 l: mouse reports %v, of dragging %v, in digits %v", vt.Mouse, vt.MouseDrag, vt.MouseSGR)
+	}
+	if vt.Write([]byte("\x1b[?1002h\x1b[?1006l\x1b[?1002l\x1b[?1000l")); vt.Mouse || vt.MouseDrag || vt.MouseSGR {
+		t.Errorf("after ESC [ ? 1006 l, 1002 l and 1000 l: mouse reports %v, of dragging %v, in digits %v", vt.Mouse, vt.MouseDrag, vt.MouseSGR)
+	}
 	if got := vt.Text(); got != text("", "") {
 		t.Errorf("alternate screen starts as %q, want blank", got)
 	}
@@ -119,12 +131,12 @@ func TestStylesAndModes(t *testing.T) {
 
 func TestUnknownSequencesAreReported(t *testing.T) {
 	vt := New(10, 2)
-	vt.Write([]byte("a\x1b[5n\x1b[?1000h\x1b7\x1b[38;5;1mb"))
+	vt.Write([]byte("a\x1b[5n\x1b[?1003h\x1b7\x1b[38;5;1mb"))
 	if got := vt.Text(); got != text("ab", "") {
 		t.Errorf("screen = %q, want the text around the unknown sequences", got)
 	}
 	if len(vt.Unhandled) != 5 {
-		t.Errorf("Unhandled = %q, want 5 entries (5n, ?1000h, ESC 7, and SGR 38, 5)", vt.Unhandled)
+		t.Errorf("Unhandled = %q, want 5 entries (5n, ?1003h, ESC 7, and SGR 38, 5)", vt.Unhandled)
 	}
 }
 

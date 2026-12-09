@@ -149,6 +149,9 @@ func TestEmptyScreen(t *testing.T) {
 	if !s.Term.AltScreen() || !s.Term.BracketedPaste {
 		t.Errorf("alt screen %v, bracketed paste %v; want both on while the editor runs", s.Term.AltScreen(), s.Term.BracketedPaste)
 	}
+	if !s.Term.Mouse || !s.Term.MouseDrag || !s.Term.MouseSGR {
+		t.Errorf("mouse reports of buttons %v and of dragging %v, with the cell in digits %v; want all on while the editor runs", s.Term.Mouse, s.Term.MouseDrag, s.Term.MouseSGR)
+	}
 }
 
 func TestBoxWithLabel(t *testing.T) {

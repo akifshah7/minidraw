@@ -1,6 +1,6 @@
-// Package input describes key presses and converts them to and from the
-// bytes a terminal sends, and from a written notation used to script the
-// editor.
+// Package input describes key presses and what the mouse does and converts them
+// to and from the bytes a terminal sends, and from a written notation used
+// to script the editor.
 package input
 
 // Code says which key was pressed.
@@ -25,6 +25,14 @@ const (
 	Delete
 	Home
 	End
+	// Press is the left mouse button going down on a cell of the screen;
+	// Key.X and Key.Y say which.
+	Press
+	// Drag is the mouse moved to another cell with the left button held
+	// down. A terminal may report the same cell more than once.
+	Drag
+	// Release is the left mouse button let go.
+	Release
 )
 
 // Mod is a set of modifier keys held with a key.
@@ -36,12 +44,17 @@ const (
 	Ctrl
 )
 
-// Key is one key press.
+// Key is one key press, or one thing the mouse did: its left button
+// pressed, moved while held, or let go.
 type Key struct {
 	Code Code
 	Rune rune
 	Mod  Mod
 	Text string
+	// X and Y are the column and row of the screen that the mouse was on
+	// at a Press, a Drag or a Release, counted from 0,0 in the top left
+	// corner.
+	X, Y int
 }
 
 // Char returns the key for typing r.

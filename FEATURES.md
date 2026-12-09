@@ -53,6 +53,9 @@ are covered by tests.
 - [x] The list holds the seeds those tests have been run with (1 to 14 and 23), and every one of the tests passes with every one of them; a seed that is tried is added
 - [x] The tests of random keys make the groups they are about themselves: a group inside a group at the start of every round in the one with groups, a group of two in the ones with tidying and with the grid, and another when none is left
 - [x] The whole suite passes with the race detector on (`go test -race ./...`)
+- [x] A message of the shell that is longer than the screen is found on a real terminal wherever the terminal breaks it (the test of a file cut short used to fail when the name of its folder moved the break)
+- [ ] The random clicks and drags run from the list of seeds like the other tests of random cases (now: `TestRandomClicks` and `TestRandomMouseDrags` have one seed each)
+- [ ] Room under the race detector: the editor's tests take about 8 of the 10 minutes `go test` gives a package (now: more random rounds there would need `-timeout`)
 - [ ] Every count that such a test checks made by the test itself (now: some still depend on the seed. On the worst seed of the list the test with groups undoes 150 changes where it wants 100, the test of a step taken back sees 4 steps go further than asked where it wants 2, and random tidying keeps 40 straight lines straight by sliding where it wants 25)
 - [ ] The list of seeds run from one short command or as part of `go test ./...` (now: a long `-run` pattern from the README, about 8 minutes, with `-timeout 30m`)
 
@@ -186,10 +189,37 @@ are covered by tests.
 - [ ] An ASCII export that tells the box styles apart (now: every style is `+`, `-` and `|`)
 - [ ] Export the selection from the command line, or part of the canvas
 
-## 8. Later
+## 8. Mouse
+
+- [x] A click with the left button on a shape selects it, the same as `s` with the cursor there: the cursor goes to the cell, what shows in it is picked first, a group is picked whole and what is locked is passed over
+- [x] A second click on the same cell steps to the shape underneath; `s` goes on from a click and a click from `s`
+- [x] A click on empty canvas moves the cursor and leaves the selection as it is
+- [x] A click leaves the view where it is, also on a cell nearer its edge than the cursor gets with the keys; from there the view follows the cursor a cell at a time
+- [x] The terminal is asked to report the mouse while the editor runs, and told to stop on quit, on a kill signal and on a crash; a terminal that reports in the older form only is read as well
+- [x] Clicks and drags in key scripts (`<Click 12,5>`, `<Press 12,5><Drag 13,5><Release 13,5>`), sent and decoded as a terminal reports them
+- [x] Drag a shape to move it, as `m` and the arrow keys do: press the button on it, move the mouse, let go; lines on it follow, `Esc` puts it back, and the move is one step for undo
+- [x] A drag takes everything that is selected if the shape under the mouse is, and a shape reached by a second click, under another, is the one it moves
+- [x] What is dragged stays under the mouse: it goes as far as the mouse is from where the button went down, whichever cells the terminal leaves out or reports twice, and the view stays where it is
+- [x] A drag stops at the edge of the canvas and where a line needs its cell beside a box, says so, and comes away when the mouse comes back
+- [x] With the grid on, what is dragged lands on the grid line or guide nearest to the mouse, and back where it began when the mouse is
+- [x] A key pressed during a drag takes over from the mouse: `Esc` puts everything back, `Enter` finishes, an arrow key goes on from where the mouse left it
+- [x] Drag a box by one of its corners to resize it, as `r` and the arrow keys do: the corner goes with the mouse and the opposite corner stays, lines on the box follow, `Esc` puts it back, and the resize is one step for undo
+- [x] With several boxes selected the same corner of each goes by as much, and a group is resized as one by a corner of the area it takes up
+- [x] The corner stops where the box is 2 by 2 and at the edge of the canvas, and with the grid on it lands on the grid line or guide nearest to the mouse
+- [ ] Scroll the view when a drag reaches the edge of the window (now: a drag ends in the part of the canvas on screen; `m` and the arrow keys go further)
+- [ ] Add a shape to the selection, or take it out, with a click (now: `a`; a click with Ctrl, Alt or Shift held does nothing)
+- [ ] Clicks while something else is going on: the other corner of a box, the end of a line, the caret in a text (now: the mouse does something in NORMAL mode only, and in a move or a resize it began itself)
+- [ ] Drag to draw a box or a line, and to mark an area
+- [ ] Drag the end or a corner of a line to move that point, as `r` does on a line (now: a line is dragged whole)
+- [ ] A way to move a 2 by 2 box with the mouse (now: it is all corners, so a drag resizes it; `m` moves it)
+- [ ] Resize a group with the mouse by any corner of the area it takes up (now: only where a box of it has its corner there; `r` takes any)
+- [ ] Notice that the button was let go outside the window (now: the move or resize stays on until `Enter`, `Esc` or the next time the button is let go)
+- [ ] Wheel to scroll
+- [ ] A way to leave the mouse to the terminal, for selecting text on screen (now: most terminals still select with Shift held)
+
+## 9. Later
 
 - [ ] Help screen listing the keys
-- [ ] Mouse: click to move the cursor, drag to draw and move, wheel to scroll
 - [ ] Line styles: dashed, double, heavy
 - [ ] Colour for shapes
 - [ ] Grow the canvas when drawing reaches its edge

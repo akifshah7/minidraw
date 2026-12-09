@@ -13,7 +13,7 @@ Each layer only knows about the ones above it in this table.
 | `internal/cells` | How text takes up cells: which code points make one character as it is seen (`Next`), whether it is one cell wide or two, and which text can be shown at all (`Check`). |
 | `internal/diagram` | The drawing: a `Document` (canvas size, shapes in drawing order) holding `Box`, `Line` and `Text`, the changes that can be made to them (move, resize, which one is at a cell), the groups they are in and what is locked, a `Raster` that turns shapes into character cells, the text a drawing is kept as in a file (`Encode`, `Decode`), the picture of it in plain text (`PlainText`), and a `Snapshot` of it to go back to. |
 | `internal/file` | Files on disk: reads a drawing from a file and writes one, or the text of an export, so that the file is never left half-written. |
-| `internal/input` | Keys: the `Key` type, a `Decoder` from terminal bytes to keys, and the script notation used to drive the editor without a keyboard. |
+| `internal/input` | Keys and what the mouse does: the `Key` type, a `Decoder` from terminal bytes to keys, and the script notation used to drive the editor without a keyboard. |
 | `internal/term` | The screen: a `Screen` grid of styled cells, a `Painter` that writes the escape codes to bring a terminal in line with a `Screen`, and raw mode. |
 | `internal/vt` | A small terminal emulator. It reads what the painter writes and keeps the resulting screen, so the screen can be read back as text. |
 | `internal/editor` | The editor: cursor, scrolling, modes, what each key does, which file the drawing is kept in, the history that undo goes back in. Takes `Key`s, returns a `Screen`. No terminal, no clock; files through an interface (`Files`), which is the disk unless a test says otherwise. |
@@ -621,6 +621,181 @@ there are. `a` always acts on the first.
 An area takes the shapes that lie wholly inside it, not the ones it only
 touches. That way the contents of a container can be marked without the
 container, and a shape is never taken by an area that cuts through it.
+
+### Clicking
+
+A click with the left mouse button is `s` with the cursor on the cell that
+was clicked: the cursor goes there and `selectUnderCursor` does the rest
+(`Editor.press`). So nothing about picking is written twice. What shows
+in the cell comes first, a group is picked whole, what is locked is passed
+over with the same words in the status line, and a second click on the
+cell takes the next shape under it. `s` goes on from a click and a click
+from `s`, since both leave the cell in `pickedAt`.
+
+- **On nothing.** A click on a cell with no shape in it moves the cursor
+  and leaves the selection as it is, which is what `s` does there. It
+  says nothing: `s` says to put the cursor on a shape, and here the
+  cursor is where it was put.
+- **Which cell.** `Editor.cellAt` turns the column and row of the screen
+  into a cell of the canvas, by the view and the room the rulers take. The
+  status line, the rulers and what the screen shows beyond the edge of the
+  canvas are no cell.
+- **When it picks.** A click is the button going down and let go in the
+  same cell. The button going down picks, so that what it picks can be
+  dragged at once, unless something in the cell is selected already. Then
+  nothing changes until the button is let go: if the mouse has not left
+  the cell, that is the click, and it picks as `s` would have, which in a
+  cell that `s` or a click has just picked in is the next shape under it.
+  If the mouse has left the cell it is a drag, and a drag takes what is
+  selected (see Dragging). Either way a click leaves what `s` leaves
+  there.
+- **Modifiers.** A click with Ctrl, Alt or Shift held does nothing. They
+  are left for what is to come, such as adding to the selection.
+- **Only in NORMAL mode, so far.** Everywhere else the button going down
+  is passed over like a key that has no meaning: it does not answer a
+  question, place a corner or end the typing, and the message that is up
+  stays. The same goes for a click that is on no cell, and for what else
+  a mouse reports, which the decoder gives as `Unknown`: the other
+  buttons, the wheel.
+- **The view stays.** See Scrolling.
+
+`TestClickSelectsWhatSSelects` runs two editors on one drawing, clicks in
+the one and moves the cursor and presses `s` in the other, and compares
+the whole screen after each. `TestRandomClicks` mixes clicks with keys.
+
+### Dragging
+
+Pressing the button on a shape and moving the mouse moves the selection,
+as `m` and the arrow keys do. The first report of the mouse in another
+cell than the button went down in begins the move (`Editor.dragTo`): the
+editor is in MOVE mode from there, with the same `grab` and the same
+`Drag` as a move with the keys, and letting the button go finishes it as
+`Enter` does (`Editor.drop`), with line ends joined and attached and one
+step for undo. `Esc` puts everything back. Nothing about moving is written
+twice either: lines follow their boxes, a group moves whole, a line moved
+by itself comes off its boxes.
+
+- **What is dragged** is the selection, which the button going down has
+  just made the shape under it, or left alone if that shape was selected
+  already. So several selected shapes are dragged by any one of them, and
+  a shape that was reached by a second click, under another, is the one
+  that moves.
+- **How far.** As far as the mouse is from the cell the button went down
+  in (`held.at`). That is worked out from where the mouse is at each
+  report, and the selection is moved there from where it began
+  (`held.home`, a `Drag.Mark`), not on from where the last report left
+  it. A terminal reports the mouse a cell at a time, leaves cells out
+  when the mouse is fast and sends some twice; none of that shows, and
+  the mouse back on a cell gives the drawing it gave before. Moving on
+  from the last place would not: a step that is cut short is cut along
+  the way it was taken, so where the selection stopped would depend on
+  where it came from.
+- **Where it stops.** At the edge of the canvas, and where a line needs
+  its cell beside a box, on the straight way from where it began to the
+  mouse (`Drag.Move`). The status line says so, and the selection comes
+  away again when the mouse comes back.
+- **On the grid** (`dragToLine`) the selection lands where the keys would
+  take it: on the places `Document.BeyondSpan` gives one after the other.
+  It goes to the one nearest to where the mouse would have it, and to the
+  one further right or down from half way between two. With the mouse in
+  the column or row it set out from, the selection is in its own, on a
+  line or not, so a drag there and back changes nothing. It goes there in
+  one move from where it began; if there is no room for that, it goes
+  from line to line that way for as far as there is room, each step all
+  the way or not at all, like the keys (see All the way or not at all).
+- **The cursor** is on the cell under the mouse, or the nearest cell of
+  the canvas in view when the mouse is on the status line, the rulers or
+  beyond the canvas (`Editor.cellNear`), also when the selection has
+  stopped short of it. The view does not move (see Scrolling), so a drag
+  ends in the part of the canvas that is on screen. Further than that is
+  for `m` and the keys.
+- **Keys during a drag.** A key takes over from the mouse (`Editor.held`
+  is let go of): `Esc` and `Enter` end the move as they always do, an
+  arrow key moves the selection on, and what the mouse reports after
+  that, until its button goes down again, is passed over.
+- **By a corner** of a box the drag resizes (see Dragging a corner).
+- **A button that is never let go.** A terminal does not always say that
+  the button was let go, as when that happens outside its window. The
+  move is then still on, as the status line shows. `Enter` or `Esc` ends
+  it, and so does the next time the button is let go.
+- **What is passed over** changes nothing, the message that is up
+  included: a drag that did not begin on a shape that can be picked, or
+  began with a modifier held or in another mode, and the mouse reported
+  again on the cell where the button went down, which is still a click.
+
+`TestDragDoesWhatMDoes` runs two editors on one drawing, drags in the one
+and presses `s`, `m`, the arrow keys and `Enter` in the other, and
+compares the drawing and the screen, with the mouse reported for every
+cell, for the last one only, and not at all before the button is let go.
+`TestRandomMouseDrags` drags at random among random keys and checks at
+every report of the mouse what the comment on it says.
+
+### Dragging a corner
+
+A drag that begins on a corner of a box resizes instead of moving, as `r`
+and the arrow keys do. It is the same drag in everything but what it
+changes. `dragTo` decides at the first report of the mouse in another
+cell (`grabCorner`): the editor is then in RESIZE mode, with the `grab`
+that `r` would have made with the cursor on that corner. Each report
+takes the corner from where it began (`held.home`) to where the mouse
+would have it (`cornerTo`), with `Drag.Resize` or `Drag.Scale` as the
+keys use them, so lines follow and their ends are pushed along the same
+way. Letting the button go finishes as `Enter` does, `Esc` puts
+everything back, and a key takes over as in a move: an arrow key moves
+the corner on, and `Tab` goes to the next one.
+
+- **Which cells.** The four corner cells of a box that is selected. The
+  button going down selects first, as for any drag, so one press and one
+  movement on a corner of a box that is not selected resize it. What it
+  selects is what `s` selects: on a corner with a text on it that is the
+  text, which is then moved, and the box is reached by a second click.
+  Every other cell of a box moves it, the ones next to a corner
+  included. No cell near the corner counts as the corner: a border of
+  three cells would have none left to move the box by.
+- **Several boxes.** With more than one box selected, that corner of
+  each of them goes by as much, as with `r`, and the box under the mouse
+  is the one whose size the status line shows (`grab.lead`). Where two
+  selected boxes have a corner in the cell, it is the corner of the one
+  that `s` would pick first.
+- **A group.** A selection with a group in it is resized as one, by the
+  corners of the area it takes up (see Resizing a group). Those are the
+  corners for the mouse too: the button must be on a corner of a box
+  that is also that corner of the area. A drag by any other corner of
+  its boxes moves the selection. Resizing that one box would be what
+  resizing a group is there to prevent, and taking hold of a corner of
+  the area that is somewhere else would make the area jump.
+- **Where it stops.** Where the keys stop it. A box stays 2 by 2 at the
+  least and on the canvas, so the mouse going past the opposite corner
+  leaves the box as small as it gets and does not turn it over. The
+  status line says why the corner is not under the mouse, and it comes
+  away when the mouse comes back. Shapes that are resized as one may
+  take the corner on past the mouse instead, to the next size they can
+  have (`Drag.stretch`).
+- **On the grid** the corner lands where the keys would take it
+  (`cornerToLine`): on the grid line or guide nearest to where the mouse
+  would have it, counted from where it began, half way between two on
+  the one further right or down, and in its own column or row when the
+  mouse is in the one it set out from. It goes there in one step from
+  where it began. If there is no room for that, it goes from line to
+  line that way for as far as there is room, each step all the way or
+  not at all.
+- **The cursor** is under the mouse, as in any drag, and not on the
+  corner, where `r` keeps it: the two differ when the corner has stopped
+  short or has landed on a line beside the mouse. The view must not move
+  while the mouse says where things go (see Scrolling), and a corner can
+  land where the view would have to. A key that takes over puts the
+  cursor on the corner.
+- **A box that is all corners.** A box of 2 by 2 has no other cells, so
+  the mouse resizes it and never moves it; `m` does.
+- **Not the end of a line.** `r` on a line moves one of its points. The
+  mouse does not: a line is dragged whole from any of its cells, the
+  ends included. A short line is little but ends, and taking it off a
+  box by dragging it is what a drag of a line is for.
+
+`TestDragACornerDoesWhatRDoes` is `TestDragDoesWhatMDoes` for the corners,
+against `s`, `r`, the arrow keys and `Enter`. `TestDragBesideACornerMoves`
+goes through the cells that are not corners, and `TestRandomMouseDrags`
+puts the button on a corner in one drag out of five.
 
 ### Moving and resizing
 
@@ -1453,12 +1628,12 @@ line:
 
 | Mode | Entered by | Keys |
 | --- | --- | --- |
-| NORMAL | | arrows move, a modifier makes them jump; letters are commands; `u` undoes and `U` redoes |
+| NORMAL | | arrows move, a modifier makes them jump; letters are commands; `u` undoes and `U` redoes; a click moves the cursor and selects as `s` does, and a drag begun on a shape moves the selection, or resizes it if it began on a corner of a box |
 | BOX, LINE | `b`, `l` | arrows move the far end, Enter or the same letter places, Esc cancels; for a line, Tab bends it the other way and `>` and `<` put an arrow head on its end and its start |
 | TEXT, LABEL | `t`, `e`, placing a box | characters are typed, Enter starts a new line, arrows, Home and End move the caret, Esc finishes, Ctrl+C puts back what was there |
 | AREA | `v` | arrows move the far corner, Enter or `v` adds what is inside to the selection, Esc cancels |
-| MOVE | `m` | arrows move the selection, Enter or `m` finishes, Esc puts it back |
-| RESIZE | `r` | arrows move a corner or point, Tab takes the next one, Enter or `r` finishes, Esc puts it back |
+| MOVE | `m`, or dragging a shape with the mouse | arrows move the selection, Enter or `m` finishes, Esc puts it back; a drag moves it with the mouse and letting the button go finishes |
+| RESIZE | `r`, or dragging a corner of a box with the mouse | arrows move a corner or point, Tab takes the next one, Enter or `r` finishes, Esc puts it back; a drag moves the corner with the mouse and letting the button go finishes |
 | TIDY | `T` with two or more shapes selected | `l` `r` `t` `b` `c` `m` align, `a` `d` spread, `w` `h` `s` set sizes; any other key cancels |
 | GRID | `#` | `g` grid on or off, `c` `r` a guide on the column or row of the cursor, `u` rulers, `s` then the spacing typed as in SAVE; any other key cancels |
 | QUIT | `q` with changes that are not saved | `y` quits, `w` saves first, any other key stays |
@@ -1493,7 +1668,7 @@ and goes back to its first rows when the typing is done.
 Taking out a new line in a text joins two lines. If the joined line would
 leave the canvas it is refused, the same as typing past the edge.
 
-The selection is not a mode. In NORMAL mode `s`, `a` and `Esc` change it, `d`
+The selection is not a mode. In NORMAL mode `s`, a click, `a` and `Esc` change it, `d`
 deletes it, `c`, `x` and `+` copy, cut and duplicate it, `1` to `5` set the
 style of its boxes, `>` and `<` put an arrow head on the end and the start
 of its lines or take it off, `g` groups it and `G` ungroups it by one
@@ -1519,6 +1694,29 @@ sight. The editor remembers the view the user last scrolled to and returns as
 near to it as it can at every later size, so making a window tiny and large
 again ends on the same picture. Scrolling by moving the cursor replaces the
 remembered view.
+
+A click does not move the view, though it can put the cursor in the first
+column of the screen, where the keys would have had four more columns come
+into sight. The cell is in view already, and a view that moved would take
+the shape from under the mouse: a second click in the same place, which is
+how the shape underneath is reached, would be on another cell. A drag does
+not move it either, for the same reason: the mouse says where the shape is
+to go by the cell it is on, and that must be the same cell from one report
+to the next.
+
+So what is kept in sight beyond the cursor is a number for each side
+(`Editor.keep`), which a click and every step of a drag cut down to what
+is there. With less than
+the margin on a side, the view keeps still for as long as the cursor is in
+it, and goes a cell at a time when the cursor leaves it on that side. Once
+the cursor has the whole margin in sight on that side again, the margin is
+back (`regain`). Without a click the numbers are always the margins, and
+the view moves as it did before there were clicks.
+
+The numbers are part of where the editor is (`place`), with the cursor and
+the view, so undo shows the screen as it was before the change also where a
+click had put the cursor (`TestUndoGoesBackToWhereAClickWas`). A move or a
+resize keeps them too and `Esc` puts them back with the cursor.
 
 ### Status line
 
@@ -1568,6 +1766,27 @@ that instead.
   for 50 ms; if nothing follows, it was the key.
 - Pasted text is marked by the terminal (bracketed paste) and arrives as one
   key, so it is typed into a text or ignored, never run as commands.
+- The terminal is asked to report the mouse: a button going down or let
+  go (`ESC [ ? 1000 h`), the mouse moving to another cell while a button
+  is held (`ESC [ ? 1002 h`), and all of it with the cell written out in
+  digits (`ESC [ ? 1006 h`). A drag of three cells arrives as
+
+      ESC [ < 0 ; 31 ; 9 M      the left button down on column 31, row 9
+      ESC [ < 32 ; 32 ; 9 M     moved, with that button held
+      ESC [ < 32 ; 32 ; 9 M     some terminals report a cell twice
+      ESC [ < 32 ; 33 ; 9 M
+      ESC [ < 32 ; 34 ; 9 M
+      ESC [ < 0 ; 34 ; 9 m      let go, in the cell it was last seen in
+
+  which the decoder gives as `Press`, `Drag` and `Release`, each with its
+  cell counted from 0. Movement with no button held is not asked for. The
+  older form of report puts the column in one byte and ends at column
+  223; a terminal that knows no other sends it all the same, so the
+  decoder reads it too, or its three bytes would be taken for three keys.
+  All three requests are taken back on the way out, with the rest.
+- While the mouse is reported to the editor, the terminal's own way of
+  selecting text with it is off. Most terminals still select with Shift
+  held.
 
 ## Driving it without a keyboard
 
@@ -1579,6 +1798,10 @@ angle brackets.
     <Home> <End>
     <S-Right> <C-Up> <A-Enter> <C-c>     Shift, Ctrl, Alt
     <Right*12>                           repeat
+    <Click 12,5>                         the left mouse button, on column 12
+                                         and row 5 of the screen
+    <Press 12,5> <Drag 13,5>             the button going down, the mouse
+    <Release 13,5>                       moved with it held, the button let go
     <Resize 100x30>                      the window changes size
 
 In a test:
@@ -1600,8 +1823,15 @@ Editor tests that save and open use a `Files` that keeps the drawings in
 memory (`shelf`); the tests of `internal/file` and of the program itself
 use real files in a folder of their own.
 
+A click is on a cell of the screen, counted from `0,0` in the top left
+corner like the cells of the canvas, which are the same cells until the
+view has moved or the rulers are showing. It takes `C-`, `A-` and `S-`
+like a key.
+
 Nothing is bypassed on the way. Each scripted key is encoded as the bytes a
-terminal sends and decoded again, and the screen that is read back was rebuilt
+terminal sends and decoded again, a click as its two reports, the button
+down and the button let go, a drag as the reports it is written as, and
+the screen that is read back was rebuilt
 by the emulator from the escape codes the painter wrote. The editor tests call
 `Check` after every key, which is how stale characters left behind by a
 repaint get caught.

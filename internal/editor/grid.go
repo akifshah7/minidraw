@@ -221,6 +221,18 @@ func (e *Editor) moveToLine(dx, dy int) (int, int) {
 		e.msg = noLine
 		return 0, 0
 	}
+	if !e.moveInFull(dx, dy) {
+		return 0, 0
+	}
+	return dx, dy
+}
+
+// moveInFull moves the selection by dx columns and dy rows and reports
+// whether it did. If it cannot go all the way, it does not move, and the
+// status line says why.
+func (e *Editor) moveInFull(dx, dy int) bool {
+	g := &e.grab
+	body := e.doc.Body(g.shapes)
 	// A move that is cut short is not made at all: part of the way to a
 	// line is on no line. Nor is one that leaves an edge short of where
 	// it was going, which the free end of a line does when the box that
@@ -230,7 +242,7 @@ func (e *Editor) moveToLine(dx, dy int) (int, int) {
 	body.X, body.Y = body.X+dx, body.Y+dy
 	if mx == dx && my == dy && e.doc.Body(g.shapes) == body {
 		e.msg = behindNote(g.drag)
-		return dx, dy
+		return true
 	}
 	squeezed, tied := g.drag.Squeezed, g.drag.Tied
 	asWas()
@@ -242,7 +254,7 @@ func (e *Editor) moveToLine(dx, dy int) (int, int) {
 	default:
 		e.msg = pastLine
 	}
-	return 0, 0
+	return false
 }
 
 // resizeToLine moves the corner that Resize has hold of the way an arrow

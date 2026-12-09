@@ -72,11 +72,15 @@ type step struct {
 // what is selected.
 type place struct {
 	cursor, view, home diagram.Point
-	sel                []diagram.ID
+	// keep is what the view kept in sight beyond the cursor, which is
+	// less than the margins where a click had put the cursor. Without it
+	// the view would not be the same again.
+	keep margins
+	sel  []diagram.ID
 }
 
 func (e *Editor) place() place {
-	p := place{cursor: e.cursor, view: e.view, home: e.home}
+	p := place{cursor: e.cursor, view: e.view, home: e.home, keep: e.keep}
 	for id := range e.sel {
 		p.sel = append(p.sel, id)
 	}
@@ -94,7 +98,7 @@ func (e *Editor) goTo(p place) {
 		}
 	}
 	e.cursor = e.onCanvas(p.cursor)
-	e.home = p.home
+	e.home, e.keep = p.home, p.keep
 	e.view = e.follow(p.view)
 }
 

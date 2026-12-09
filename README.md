@@ -20,6 +20,9 @@ So far it is a canvas to draw on: boxes with labels, lines and arrows that join 
 | `e` or `Enter` | Edit the label of the box under the cursor, or the text under it. |
 | While typing | `Enter` starts a new line and `Esc` is done. The arrow keys, `Home` and `End` move in the text, and `Backspace` and `Delete` take characters out, a whole character at a time. `Ctrl+C` puts back what was there before. |
 | `s` | Select the shape under the cursor. Where shapes are on top of each other it takes the one that shows; press `s` again to step to the next one underneath. |
+| Click | The left mouse button on a shape does what `s` does with the cursor there: the cursor goes to the cell that was clicked and the shape that shows in it is selected. Click again in the same place to step to the next one underneath. A click on empty canvas only moves the cursor. |
+| Drag | Press the left mouse button on a shape and move the mouse: the shape goes along, as with `m` and the arrow keys, and stays where the button is let go. If the shape is one of several that are selected, they all go. `Esc` before the button is let go puts everything back. |
+| Drag a corner | Press the left mouse button on a corner of a box and move the mouse: the corner goes along and the opposite corner stays, as with `r` and the arrow keys. `Esc` before the button is let go puts the box back. |
 | `a` | Add the shape under the cursor to the selection, or take it out if it is selected already. |
 | `v` | Mark an area: move to its opposite corner and press `Enter` (or `v`). Every shape that lies wholly inside is added to the selection. |
 | `m` | Move the selection with the arrow keys, by a jump with Shift, Ctrl or Alt. Lines attached to a box that moves follow it. `Enter` (or `m`) when done; `Esc` puts it back. |
@@ -137,6 +140,14 @@ The spacing of the grid, whether it is on, the rulers and the guides belong to t
 
 A change is one step however many keys it took: a move from `m` to `Enter`, a label from `e` to `Esc`. A box and the label typed into it are two, so the label can be taken back without the box. Moving the cursor, selecting, copying, saving and exporting are not changes, and neither is a move or a label that you gave up with `Esc` or `Ctrl+C`. A new change after an undo is where the drawing goes on from, and what was undone can then no longer be redone. The keys work in NORMAL mode: while a text is typed `u` is a letter, and `Ctrl+C` is what puts the text back. The last 1000 changes are kept, for as long as the editor runs.
 
+The mouse selects, moves and resizes, and that is all it does so far. The left button works in NORMAL mode, on the canvas; while a shape is being placed, a text typed or a question asked it does nothing, and neither do the other buttons, the wheel, or the button with Ctrl, Alt or Shift held. A drag that begins on empty canvas does nothing either.
+
+A drag moves what is selected. Pressing the button on a shape that is not selected selects it first, so one press and one movement pick a shape up and move it; pressing it on a shape that is selected keeps the whole selection, so several shapes are dragged by any one of them. While the button is down the status line reads MOVE and shows how far the shapes have gone. They go as far as the mouse has, and stop at the edge of the canvas; with the grid on they land on the grid line or guide nearest to the mouse. Letting the button go finishes the move, which `u` then takes back in one step. Any key takes over from the mouse: `Esc` puts the shapes back, `Enter` leaves them, an arrow key moves them on.
+
+A drag that begins on one of the four corner cells of a box resizes it instead: the status line reads RESIZE and shows the size, the corner goes with the mouse and the opposite corner stays where it is. Everything else is as in a move, and as with `r`: lines on the box follow, with several boxes selected the same corner of each goes by as much, the box stays at least 2 by 2 and on the canvas however far the mouse goes, and with the grid on the corner lands on the grid line or guide nearest to the mouse. A group is resized as one, by the corners of the area it takes up; a drag by any other corner of its boxes moves it. Every other cell of a box moves it, so a box of 2 by 2, which is all corners, is moved with `m`. A line is always dragged whole; `r` moves one of its points.
+
+The mouse never scrolls: the shape stays under it, also at the edge of the window, so a drag ends in the part of the canvas that is on screen. To move something further, use `m` and the arrow keys. While minidraw runs, the terminal passes the mouse on to it and no longer selects text with it by itself; in most terminals holding Shift still does.
+
 The status line at the bottom shows the mode, the cursor position as `column,row` counted from `0,0` in the top left corner, and the keys that apply.
 
 ## Files
@@ -218,7 +229,7 @@ A file name after the options opens that drawing first, and `w` in the script sa
     ./bin/minidraw -play 'b<Right*11><Down*4><Enter>API<Esc>w' api.mdr
     ./bin/minidraw -play '' api.mdr
 
-Ordinary characters are typed; other keys are named in angle brackets, such as `<Up>`, `<S-Right>`, `<Enter>`, `<Esc>`, `<Del>`, `<Home>`, `<Right*12>` and `<Resize 100x30>`. The arrow head keys are written `<gt>` and `<lt>`, as in `l<Right*8><gt><Enter>`. DESIGN.md has the full list.
+Ordinary characters are typed; other keys are named in angle brackets, such as `<Up>`, `<S-Right>`, `<Enter>`, `<Esc>`, `<Del>`, `<Home>`, `<Right*12>` and `<Resize 100x30>`. The arrow head keys are written `<gt>` and `<lt>`, as in `l<Right*8><gt><Enter>`. A click of the mouse is `<Click 12,5>`: column 12, row 5 of the screen, counted from `0,0` in the top left corner. A drag is written as the terminal reports it, `<Press 12,5><Drag 13,5><Drag 14,6><Release 14,6>`. DESIGN.md has the full list.
 
 ## Export
 
@@ -274,7 +285,7 @@ In the editor, `E` exports. With shapes selected it exports those, drawn as if t
     go test ./...
     go test -race ./...
 
-The first takes about a minute and the second, with the race detector, about seven.
+The first takes a little over a minute and the second, with the race detector, about eight.
 
 Some of the tests make up their own cases from a seed: random tidying, and random keys with groups, with tidying and with the grid. Each has one seed that it runs with by default. `internal/seeds/seeds.txt` is the list of the seeds they have been run with, and they pass with every one of them:
 

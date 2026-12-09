@@ -187,7 +187,7 @@ func (tm *terminal) waitForExit() int {
 	}
 	// The last of its output may still be on the way to the emulator.
 	tm.waitFor("the shell's screen to come back", func(s *vt.Terminal) bool {
-		return !s.AltScreen() && s.Screen().CursorShown && !s.BracketedPaste && !s.NoWrap
+		return !s.AltScreen() && s.Screen().CursorShown && !s.BracketedPaste && !s.NoWrap && !s.Mouse && !s.MouseDrag && !s.MouseSGR
 	})
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
@@ -212,9 +212,13 @@ func TestOnARealTerminal(t *testing.T) {
 	}
 	tm.mu.Lock()
 	alt, paste, noWrap := tm.screen.AltScreen(), tm.screen.BracketedPaste, tm.screen.NoWrap
+	mouse, mouseSGR := tm.screen.Mouse && tm.screen.MouseDrag, tm.screen.MouseSGR
 	tm.mu.Unlock()
 	if !alt || !paste || !noWrap {
 		t.Errorf("alternate screen %v, bracketed paste %v, rows kept apart %v; want all on", alt, paste, noWrap)
+	}
+	if !mouse || !mouseSGR {
+		t.Errorf("mouse reports of buttons and dragging %v, with the cell in digits %v; want both on", mouse, mouseSGR)
 	}
 
 	// A box: b, Shift-Right, two Downs, Enter, a label, Esc. The label has
@@ -276,6 +280,42 @@ func TestOnARealTerminal(t *testing.T) {
 	tm.waitFor("the box as it was", func(s *vt.Terminal) bool {
 		return strings.HasPrefix(s.Text(), "┌───────┐\n│  db   │\n└───────┘\n")
 	})
+	tm.waitForStatus(" NORMAL  8,2 │ ")
+
+	// A click on the top of the box, as the terminal reports it: the
+	// button down and the button let go. It selects the box and takes
+	// the cursor there.
+	tm.send("\x1b[<0;5;1M\x1b[<0;5;1m")
+	tm.waitFor("the box selected by a click", func(s *vt.Terminal) bool {
+		scr := s.Screen()
+		return strings.HasPrefix(s.Text(), "┌───◆───┐\n◆  db   ◆\n└───◆───┘\n") && scr.CursorX == 4 && scr.CursorY == 0
+	})
+	tm.waitForStatus(" NORMAL  4,0  1 selected │ ")
+	// A drag, as a terminal reports it: the button down, the cells the
+	// mouse goes to, one of them twice, and the button let go. The box
+	// goes along, and undo brings it back.
+	tm.send("\x1b[<0;5;1M\x1b[<32;6;1M\x1b[<32;6;1M\x1b[<32;7;2M")
+	tm.waitForStatus(" MOVE  6,1  +2,+1 │ ")
+	tm.send("\x1b[<0;7;2m")
+	tm.waitFor("the box dragged", func(s *vt.Terminal) bool {
+		scr := s.Screen()
+		return strings.HasPrefix(s.Text(), "\n  ┌───◆───┐\n  ◆  db   ◆\n  └───◆───┘\n") && scr.CursorX == 6 && scr.CursorY == 1
+	})
+	tm.waitForStatus(" NORMAL  6,1  1 selected │ ")
+	tm.send("u")
+	tm.waitForStatus(" NORMAL  4,0  1 selected │ Undid move")
+	// The same by the bottom right corner of the box, which resizes it.
+	tm.send("\x1b[<0;9;3M\x1b[<32;10;3M\x1b[<32;11;4M")
+	tm.waitForStatus(" RESIZE  10,3  11x4 │ ")
+	tm.send("\x1b[<0;11;4m")
+	tm.waitFor("the box resized", func(s *vt.Terminal) bool {
+		scr := s.Screen()
+		return strings.HasPrefix(s.Text(), "┌────◆────┐\n") && scr.CursorX == 10 && scr.CursorY == 3
+	})
+	tm.waitForStatus(" NORMAL  10,3  1 selected │ ")
+	tm.send("u")
+	tm.waitForStatus(" NORMAL  8,2  1 selected │ Undid resize")
+	tm.send("\x1b")
 	tm.waitForStatus(" NORMAL  8,2 │ ")
 
 	tm.send("\x1b[Cl\x1b[C")
@@ -394,8 +434,13 @@ func TestFilesOnARealTerminal(t *testing.T) {
 	if code := tm.waitForExit(); code != 1 {
 		t.Errorf("exit code %d for a file cut short, want 1", code)
 	}
+	// The message is longer than the screen is wide, and where the
+	// terminal breaks it depends on the name of the folder, which is
+	// another one every time: between two words, or before the colon.
+	// So it is looked for without its spaces and line breaks.
+	solid := func(text string) string { return strings.Join(strings.Fields(text), "") }
 	tm.waitFor("the reason on the shell's screen", func(s *vt.Terminal) bool {
-		text := strings.Join(strings.Fields(s.Text()), " ")
-		return strings.Contains(text, "minidraw: cannot open") && strings.Contains(text, "line 4: not written out in full")
+		text := solid(s.Text())
+		return strings.Contains(text, solid("minidraw: cannot open "+path+": line 4: not written out in full"))
 	})
 }
