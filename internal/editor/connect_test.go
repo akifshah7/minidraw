@@ -801,6 +801,60 @@ func TestLineWithNoWayRoundSaysSo(t *testing.T) {
 	s.wantAttached("api", "db")
 }
 
+// A box dragged right against another, over the cell where its line leaves
+// it, does not send the line through the other box: the end of the line
+// goes along the side to a cell that it can leave through, and the line
+// goes round.
+func TestLineLeavesABoxDraggedAgainstAnother(t *testing.T) {
+	s := start(t, 60, 20).play("<Right*4><Down>b<Right*12><Down*2><Enter>gateway<Esc>" +
+		"<Down*8>b<Left*12><Down*2><Enter>users db<Esc>" +
+		"<Right*18><Up*9>b<Right*10><Down*2><Enter>cache<Esc>" +
+		"<Left*22><Up*3>l<Down*8><gt><Enter>")
+	s.wantCanvas(`
+
+    ┌───────────┐
+    │  gateway  │
+    └─────┬─────┘
+          │           ┌─────────┐
+          │           │  cache  │
+          │           └─────────┘
+          │
+          │
+          │
+          ▼
+    ┌───────────┐
+    │ users db  │
+    └───────────┘
+`)
+	s.play("<Press 8,2><Drag 24,2>")
+	s.wantStatus(" MOVE", "Enter done")
+	s.play("<Release 24,2><Esc>")
+	s.wantCanvas(`
+
+                    ┌───────────┐
+                    │  gateway  │
+                    └┬──────────┘
+                     │┌─────────┐
+          ┌──────────┘│  cache  │
+          │           └─────────┘
+          │
+          │
+          │
+          ▼
+    ┌───────────┐
+    │ users db  │
+    └───────────┘
+`)
+	s.wantAttached("gateway", "users db")
+	// The same with the keys, and back: the line is as it was drawn.
+	s.play("u")
+	s.play("<Click 8,2>m<Right*16>")
+	s.wantStatus(" MOVE", "Enter done")
+	s.wantLine(21, 3, 21, 5, 10, 5, 10, 11)
+	s.play("<Left*16><Enter>")
+	s.wantLine(10, 3, 10, 11)
+}
+
 // A box pasted onto a line is left on it: it has been put down to be moved
 // on. The line makes way with the first step the box is moved by.
 func TestLineMakesWayForAPastedBoxOnceItMoves(t *testing.T) {

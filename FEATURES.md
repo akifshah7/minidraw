@@ -12,6 +12,7 @@ are covered by tests.
 - [x] Status line with mode, cursor position, and the keys that apply or a message
 - [x] On a narrow screen the status line shortens in steps: long reminders first, `q quit` kept to 22 columns, the mode kept to the last
 - [x] Terminal resize handled down to a single cell: the cursor stays on screen, and growing the window again brings back the same view
+- [x] The whole screen is painted again whenever the window changes size, also when it is back at the size it had before the editor has looked (it used to paint nothing then, and what the terminal had cut off in between stayed missing)
 - [x] Clean quit: `q` or Ctrl-C, asking first when there are changes that are not saved; the terminal is restored on quit, on a kill signal and on a crash
 - [x] Shapes kept as objects with stable IDs, never as painted characters
 
@@ -146,6 +147,7 @@ are covered by tests.
 - [x] An arrow head has the line coming straight to it, not round a corner in its own cell, wherever there is a second cell to turn in
 - [x] Connectors go round the boxes in their way and pass behind one only where there is no way round, which the status line says
 - [x] A box moved, resized or drawn onto a connector between two others pushes it aside, for as long as it is there
+- [x] A connector whose way out of its box is covered by a box put right against it leaves through the nearest free cell of that side, or through another side, and goes round
 - [x] Connectors keep apart: one may cross another but does not run along it or turn where its arrow head is; lines drawn to share cells may go on sharing them
 - [x] A connector between two boxes that touch or overlap stays between them, out of sight, and does not go all the way round
 - [x] A connector does not cross another right behind its arrow head, or pass through the cell where another line has a free end
@@ -153,6 +155,9 @@ are covered by tests.
 - [ ] A line end attached to a line, so that it follows when that line moves as a whole or has to leave the junction (now: the end stays where it is, like any free end)
 - [ ] A line that crosses the border of a box, as one from a box in a container to a box outside does, drawn as crossing it (now: `┼` on the border, like a junction)
 - [ ] A box pasted or duplicated onto a connector pushes it aside (now: only once it is moved)
+- [ ] A box drawn, pasted or duplicated right against the cell where a connector leaves its box lets it leave through another cell (now: only a box that is moved or resized there does; until then the line passes behind the new box)
+- [ ] An end that gave way to a box put against it goes back to its cell when that box is taken away later (now: it goes back during the move only; afterwards it stays where it was put, and `r` slides it back)
+- [ ] Reported once and not reproduced: one arrow of a box gone after its group was dragged with the mouse and the drag undone, one of the group having been duplicated just before (if it is seen again: save under another name with `W` before anything else, and note the status line after each key)
 - [ ] Label on a line or connector
 
 ## 6. Files
@@ -215,6 +220,7 @@ are covered by tests.
 - [ ] Resize a group with the mouse by any corner of the area it takes up (now: only where a box of it has its corner there; `r` takes any)
 - [ ] Notice that the button was let go outside the window (now: the move or resize stays on until `Enter`, `Esc` or the next time the button is let go)
 - [ ] Wheel to scroll
+- [ ] Reported once in GNOME Terminal and not reproduced: clicks still reported to the shell after `q` (on a pseudo-terminal the reports are switched off on every way out; if it is seen again: `printf '\033[?1006l\033[?1002l\033[?1000l'` before `reset`, and the exit code)
 - [ ] A way to leave the mouse to the terminal, for selecting text on screen (now: most terminals still select with Shift held)
 
 ## 9. Diagrams as text
@@ -255,6 +261,9 @@ are covered by tests.
 ## 10. Later
 
 - [ ] Help screen listing the keys
+- [ ] Keys typed before the editor has taken over the terminal are read as they were typed (now: an `Enter` typed that early arrives as a line feed and does nothing)
+- [ ] A way to see which build is running, such as `-version` (now: nothing says; two reports in one round came from an old build in another folder)
+- [ ] A text that belongs to the box it lies on: moved, resized and deleted with it (now: a text typed over a box with `t` stays where it is, is never cut, and is easily taken for the label; `e` on the box types a label)
 - [ ] Line styles: dashed, double, heavy
 - [ ] Colour for shapes
 - [ ] Grow the canvas when drawing reaches its edge

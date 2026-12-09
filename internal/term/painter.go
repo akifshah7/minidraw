@@ -39,6 +39,13 @@ type Painter struct {
 // NewPainter returns a painter writing to out, which it takes to be blank.
 func NewPainter(out io.Writer) *Painter { return &Painter{out: out} }
 
+// Forget says the terminal may no longer show what was painted last, so
+// the next Paint clears it and writes everything. A terminal that has
+// changed size has cut off, moved or brought back part of what it showed,
+// and that is so even when it is back at the size it had: the size alone
+// does not tell.
+func (p *Painter) Forget() { p.prev = nil }
+
 // Paint makes the terminal show s. Each call is a single write, so the
 // terminal never shows a half-drawn frame.
 //
@@ -55,7 +62,8 @@ func (p *Painter) Paint(s *Screen) error {
 
 	prev := p.prev
 	if prev == nil || prev.W != s.W || prev.H != s.H {
-		// First frame or a new size: what the terminal holds is unknown.
+		// First frame, a new size or after Forget: what the terminal
+		// holds is unknown.
 		b.WriteString("\x1b[0m\x1b[2J")
 		prev = NewScreen(s.W, s.H)
 	}

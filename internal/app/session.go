@@ -66,8 +66,14 @@ func (s *Session) keys(keys []input.Key) {
 	}
 }
 
-// Resize says the terminal is now w columns by h rows.
-func (s *Session) Resize(w, h int) { s.Editor.Resize(w, h) }
+// Resize says the terminal has changed size and is now w columns by h
+// rows. The next Paint writes the whole screen, also when that is the size
+// it had: it may have been another in between, and what it showed then is
+// not all there any more.
+func (s *Session) Resize(w, h int) {
+	s.Editor.Resize(w, h)
+	s.painter.Forget()
+}
 
 // Paint brings the terminal up to date with the editor.
 func (s *Session) Paint() error { return s.painter.Paint(s.Editor.Frame()) }

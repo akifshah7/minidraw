@@ -230,6 +230,61 @@ func TestRunFollowsResize(t *testing.T) {
 	}
 }
 
+// A window that is another size for a moment and back before the editor
+// has looked has dropped what did not fit in between. The size is the one
+// the editor painted for, and it has to paint all of it again all the same.
+func TestResizePaintsEverythingAtTheSizeItWas(t *testing.T) {
+	for name, between := range map[string][2]int{"narrower": {20, 8}, "lower": {60, 3}, "smaller": {7, 2}, "larger": {90, 12}} {
+		hl, err := NewHeadless(editor.New(diagram.New(100, 50), 60, 8))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// In the middle of typing a label, as in normal mode.
+		for _, keys := range []string{"b<Right*30><Down*4><Enter>db", "<Esc>"} {
+			if err := hl.Play(keys); err != nil {
+				t.Fatal(err)
+			}
+			before := hl.Screen()
+			hl.Term.Resize(between[0], between[1])
+			hl.Term.Resize(60, 8)
+			if err := hl.Play("<Resize 60x8>"); err != nil {
+				t.Fatal(err)
+			}
+			if err := hl.Check(); err != nil {
+				t.Errorf("%s in between, after %q: %v", name, keys, err)
+			}
+			if got := hl.Screen(); got != before {
+				t.Errorf("%s in between, after %q: screen\n%s\nwant what it showed before\n%s", name, keys, got, before)
+			}
+		}
+	}
+}
+
+func TestRunPaintsEverythingAfterResizeToTheSameSize(t *testing.T) {
+	f := startRun(t)
+	f.send("b\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[B\x1b[B\rdb")
+	whole := func(tm *vt.Terminal) bool {
+		s := tm.Screen()
+		return s.Row(1) == "│ db │" && strings.HasPrefix(s.Row(7), " LABEL ") && s.At(79, 7).Style == term.Reverse
+	}
+	f.waitFor("the label being typed", whole)
+
+	f.mu.Lock()
+	f.term.Resize(3, 1)
+	f.term.Resize(80, 8)
+	f.mu.Unlock()
+	f.resized <- os.Interrupt
+	f.waitFor("the whole screen again", whole)
+	f.send("\x1b")
+	f.waitFor("normal mode", func(tm *vt.Terminal) bool { return strings.Contains(tm.Text(), " NORMAL") })
+	f.send("q")
+	f.waitFor("the question", func(tm *vt.Terminal) bool { return strings.Contains(tm.Text(), "Quit anyway?") })
+	f.send("y")
+	if err := f.finish(); err != nil {
+		t.Errorf("Run = %v, want nil after quitting", err)
+	}
+}
+
 func TestRunEndsOnSignal(t *testing.T) {
 	f := startRun(t)
 	f.send("b")

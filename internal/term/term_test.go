@@ -68,6 +68,38 @@ func TestPaintWritesOnlyWhatChanged(t *testing.T) {
 	}
 }
 
+// What the terminal shows after it changed size is not known, whatever size
+// it has now: the same screen is then written in full again.
+func TestPaintWritesEverythingAfterForget(t *testing.T) {
+	var out bytes.Buffer
+	p := NewPainter(&out)
+	s := NewScreen(10, 3)
+	for x, r := range "hello" {
+		s.Set(x, 0, r, 0)
+	}
+	if err := p.Paint(s); err != nil {
+		t.Fatal(err)
+	}
+	first := out.String()
+
+	out.Reset()
+	if err := p.Paint(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); strings.Contains(got, "hello") || strings.Contains(got, "\x1b[2J") {
+		t.Errorf("paint of the same screen = %q, want nothing written again", got)
+	}
+
+	out.Reset()
+	p.Forget()
+	if err := p.Paint(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != first {
+		t.Errorf("paint after Forget = %q, want all of it as at first: %q", got, first)
+	}
+}
+
 // A character of two cells is in the left one, and the right one is empty.
 // Half of one is never left behind, and none is put where it would stick
 // out of the screen.

@@ -12,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"minidraw/internal/term"
 	"minidraw/internal/vt"
 )
 
@@ -259,6 +260,17 @@ func TestOnARealTerminal(t *testing.T) {
 		scr := s.Screen()
 		return strings.HasPrefix(s.Text(), "┌───────┐\n│  db   │\n└───────┘\n") &&
 			strings.HasPrefix(scr.Row(23), " NORMAL  8,2 │ b box") && scr.CursorX == 8 && scr.CursorY == 2
+	})
+	// A window that is smaller for a moment only, as one may be on its
+	// way to half the screen, has cut off what did not fit. It is all
+	// there again although the size is the one it was painted for.
+	tm.resize(30, 10)
+	tm.resize(80, 24)
+	tm.waitFor("the whole screen at 80x24 again", func(s *vt.Terminal) bool {
+		scr := s.Screen()
+		return strings.HasPrefix(s.Text(), "┌───────┐\n│  db   │\n└───────┘\n") &&
+			strings.HasPrefix(scr.Row(23), " NORMAL  8,2 │ b box") && scr.At(79, 23).Style == term.Reverse &&
+			scr.CursorX == 8 && scr.CursorY == 2
 	})
 
 	// Select the box, which gets its marks, and start moving it. Esc

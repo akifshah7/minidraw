@@ -429,6 +429,33 @@ right side; one box above the other, from the bottom to the top.
   ends were when the move began, so a box taken past another and brought
   back has its line on the sides it was drawn to, on the same cells.
 
+**A way out.** An attached end leaves its box through the cell next to it.
+When a box in the line's way lies on that cell, as it does when the two
+boxes are put right against each other with no row or column between them,
+the line would have nowhere to go from there but through that box, however
+much room there is round the two. So the end gives way (`Document.giveWay`):
+
+- It goes to the nearest cell of its side that the line can leave through,
+  and, of two that are as near, to the one towards the other end of the
+  line.
+- If its side has none, because the other box lies along all of it, it goes
+  to another side, as near to the middle of that as it can be: the side
+  next to its own that is nearer the other end of the line, then the other
+  one next to it, then the far side.
+- It is never put on a corner or on a cell that another line is attached
+  to. An end whose box has no cell with a way out stays where it is, and
+  the line passes behind the box (see No way round). So does an end that
+  only the box at the other end of the line lies on (see Boxes that
+  touch).
+- It holds for the lines of the boxes that are moved or resized and for a
+  line of a box that stays, when a box is put against that one where the
+  line leaves it.
+- Like the sides, this is worked out at every step from where the ends were
+  when the move began, so the end is back on its cell as soon as the box is
+  out of its way. Once the move is finished the end is where it was put,
+  like one that has turned to another side: a later move starts from
+  there, and `r` slides it back along its side.
+
 Deleting a box frees the ends attached to it and leaves the lines where they
 are.
 
@@ -530,7 +557,8 @@ key that moves a box with five lines takes about 10 ms.
 
 **No way round.** Passing behind a box is not ruled out, it only costs more
 than anything else. So a line that boxes shut in on every side, or shut off
-against the edge of the canvas, still has a route: the one with the fewest
+against the edge of the canvas, or whose box has no cell left to leave
+through (see A way out), still has a route: the one with the fewest
 cells out of sight, and of those the one with the fewest corners. It stays
 attached at both ends, the move is not stopped, and the status line says
 `No way round: a line passes behind a box` (`Drag.Behind`). As soon as a
@@ -2034,6 +2062,14 @@ that instead.
   changed part of each row, in a single write. A change of size clears and
   repaints everything. A row with an emoji in the changed part is written
   to its end (see Characters and cells).
+- Every time the terminal says its size has changed, the painter is told
+  to forget what it painted last (`Painter.Forget`, from
+  `Session.Resize`), so the next paint clears the screen and writes all of
+  it. The size is not asked first. A window that is narrower for a moment
+  and back at its old size before the editor has looked reports the size
+  the screen was painted for, and has still cut off what did not fit in
+  between, or moved it, or kept it: terminals differ, and none of them says
+  which.
 - The Esc key is the same byte that starts every arrow key. A lone Esc is held
   for 50 ms; if nothing follows, it was the key.
 - Pasted text is marked by the terminal (bracketed paste) and arrives as one

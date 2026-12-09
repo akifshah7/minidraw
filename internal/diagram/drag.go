@@ -618,6 +618,119 @@ func (d *Document) seat(turned []lineEnd, routeOf, hint func(*Line) []Point, bus
 	}
 }
 
+// giveWay moves each attached end of l that has no way out of its box to a
+// cell that has one. hint is the route to go by for where a free end of l
+// is.
+//
+// An attached end leaves its box through the cell next to it, straight out
+// from the side. A box in the line's way that lies on that cell, as one
+// does that the box at the end has been put right against, leaves the line
+// no route in sight from there, however much room there is round the two
+// boxes. Such an end gives way. It goes to the nearest cell of its side
+// that the line can leave through, the one towards the other end of the
+// line of two that are as near. If the side has none it goes to another
+// side, as near to the middle of that as it can be: the side next to its
+// own that is nearer the other end of the line, then the other one next to
+// it, then the far side.
+//
+// The end is never put on a corner, on a cell that another line is
+// attached to, or where the cell beside the box is off the canvas or in
+// the box at the other end of the line. An end whose box has no such cell
+// stays where it is, and so does an end attached from inside, and one that
+// has only the box at the other end of the line on its way out (see
+// course.tucked).
+func (d *Document) giveWay(l *Line, hint []Point) {
+	if len(hint) < 2 {
+		return
+	}
+	var walls []*Box
+	shut := func(p Point) bool {
+		for _, x := range walls {
+			if x.Rect.Contains(p) {
+				return true
+			}
+		}
+		return false
+	}
+	for e := range l.Ends {
+		a := &l.Ends[e].Attach
+		b := d.Box(a.Box)
+		if b == nil || a.Inside {
+			continue
+		}
+		if walls == nil {
+			if walls = d.course(l, hint).walls; len(walls) == 0 {
+				return
+			}
+		}
+		at := a.Cell(b)
+		if !shut(at.to(a.Side)) {
+			continue
+		}
+		taken := map[Point]bool{}
+		for _, s := range d.shapes {
+			if m, ok := s.(*Line); ok {
+				for f, end := range m.Ends {
+					if end.Attach.Box == a.Box && (m != l || f != e) {
+						taken[end.Attach.Cell(b)] = true
+					}
+				}
+			}
+		}
+		far := d.Box(l.Ends[1-e].Attach.Box)
+		// seat puts the end on the cell of the given side that is nearest
+		// to offset want and has a way out, the lower of two that are as
+		// near if low is set, and reports whether there is one.
+		seat := func(side Dir, want int, low bool) bool {
+			c := Attach{Box: a.Box, Side: side}
+			n := c.length(b)
+			for away := 0; away < n; away++ {
+				both := [2]int{want + away, want - away}
+				if low {
+					both = [2]int{want - away, want + away}
+				}
+				for _, c.Offset = range both {
+					if c.Offset < 1 || c.Offset > n-2 || taken[c.Cell(b)] {
+						continue
+					}
+					out := c.Cell(b).to(side)
+					if d.Bounds().Contains(out) && !shut(out) && (far == nil || !far.Rect.Contains(out)) {
+						*a = c
+						return true
+					}
+				}
+			}
+			return false
+		}
+		to := d.toward(l, e, hint)
+		// Whether the other end of the line is to the left of the end,
+		// and whether it is above it.
+		left, above := 2*to.X+to.W <= 2*at.X, 2*to.Y+to.H <= 2*at.Y
+		sides := [4]Dir{a.Side, East, West, a.Side.opposite()}
+		switch upright := a.Side == North || a.Side == South; {
+		case upright && left:
+			sides[1], sides[2] = West, East
+		case !upright && above:
+			sides[1], sides[2] = North, South
+		case !upright:
+			sides[1], sides[2] = South, North
+		}
+		for i, side := range sides {
+			want := a.Offset
+			if i > 0 {
+				want = Attach{Side: side}.length(b) / 2
+			}
+			low := above
+			if side == North || side == South {
+				low = left
+			}
+			if seat(side, want, low) {
+				break
+			}
+		}
+	}
+}
+
 // toward returns what end e of l has in front of it at the far end of the
 // line: the box that the other end is attached to, or just the cell that
 // end is on if it is free, in which case it is where the route pts has it,
@@ -669,6 +782,11 @@ func (g *Drag) follow(lines []*Line) bool {
 			l.Points = append([]Point(nil), was...)
 		}
 	}
+	// Every end has its cell before the first line is routed, since a
+	// line keeps apart from where the others leave their boxes.
+	for _, l := range lines {
+		g.d.giveWay(l, l.Points)
+	}
 	for _, l := range lines {
 		hint := g.hint(l)
 		if hint == nil {
@@ -716,11 +834,14 @@ func (g *Drag) put(l *Line, route []Point) {
 }
 
 // plain puts each of the lines on the route it had when the drag began,
-// taken along by dx columns and dy rows.
+// taken along by dx columns and dy rows, with its ends attached the way
+// they were then: an end that an earlier step has made give way to a box
+// (see giveWay) is back on its cell.
 func (g *Drag) plain(lines []*Line, dx, dy int) {
 	for _, l := range lines {
 		l.Points = shifted(g.routes[l], dx, dy)
 	}
+	g.reset(lines)
 }
 
 // shifted returns a copy of the route pts that is dx columns and dy rows
@@ -756,6 +877,7 @@ func (g *Drag) detour(lines []*Line, across func(*Box) bool) bool {
 		if !hit {
 			continue
 		}
+		g.d.giveWay(l, l.Points)
 		pts, ok := g.d.rerouteVia(l, l.Points, g.apart(l, l.Points, nil)...)
 		if !ok {
 			g.stuck = l

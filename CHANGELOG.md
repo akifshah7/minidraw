@@ -4,6 +4,90 @@ What changed, newest first. [FEATURES.md](FEATURES.md) has the whole plan.
 
 ## Unreleased
 
+### A round of reports from use
+
+Eight things that went wrong while drawing real diagrams, each tried
+here before anything was changed. Two were faults and are fixed; the
+rest changed nothing in the program.
+
+#### Fixed
+
+- A line through a box that was put right against the box the line
+  leaves: see "Lines of boxes that are put against each other" below.
+- A screen left with parts missing after the window changed size and
+  came back: see "The screen after the window changes size" below. The
+  report was of old status text left on the right after the window was
+  snapped to half the screen, which did not happen here; this is the
+  fault of that kind that did.
+
+#### Added
+
+- Tests for both: `leave_test.go` in `internal/diagram`, with boxes put
+  against each other at random, a drag by mouse and by keys in the
+  editor's tests, a painter that is told to forget, a window that is
+  another size for a moment in the tests of `internal/app`, and the
+  same on a real pseudo-terminal.
+
+#### Looked into and left as it is
+
+- A label that stayed behind when its shape was moved, and rounded
+  corners left in an ASCII export: both were texts typed or pasted with
+  `t` and not part of a box. A text does not belong to the box it lies
+  on, and an export changes what minidraw drew and keeps what was
+  typed.
+- A saved drawing that would not open, and a label drawn over the
+  bottom border of its box: the first came from an old build in another
+  folder, and the second very likely did. With this build a group may
+  be listed before its shapes, a save is read back before it is
+  written, and a label is cut with `…`.
+- An arrow gone after a group was dragged and the drag undone, and the
+  mouse still reported to the shell after `q`: neither happened here,
+  in some tens of thousands of generated runs of the first and on every
+  way out that was tried of the second. Both are in FEATURES.md as
+  open, with what to note down if they are seen again.
+
+### The screen after the window changes size
+
+#### Fixed
+
+- A window that changed size twice in quick succession and was back at
+  the size it had, as it can be while it is snapped or tiled, was not
+  painted again: the editor saw the size it had painted for and wrote
+  nothing, and what the terminal had cut off in between stayed missing,
+  the right half of the status line for one, until something else was
+  drawn there. The whole screen is now painted again every time the
+  terminal reports a change of size, whatever the size is.
+
+### Lines of boxes that are put against each other
+
+#### Fixed
+
+- A box moved right against another, with no row or column between the
+  two, sent a line straight through the other box if that box came to
+  lie on the cell where the line left its own. Such a line has to leave
+  through the cell next to its end, and with a box on that cell there
+  was no way round to find, whatever room there was on the other sides:
+
+      before                         now
+
+            ┌───────────┐                  ┌───────────┐
+            │  gateway  │                  │  gateway  │
+            └─────┬─────┘                  └┬──────────┘
+              ┌───┴─────┐                   │┌─────────┐
+              │  cache  │        ┌──────────┘│  cache  │
+              └───┬─────┘        │           └─────────┘
+       ┌──────────┘              │
+       ▼                         ▼
+
+  The end of the line now gives way: it goes along its side to the
+  nearest cell that the line can leave through, and to another side if
+  the other box lies along the whole of its own. It is the same whichever
+  of the two boxes is moved or resized. During the move the end is back
+  on its cell as soon as the box is out of its way; once the move is
+  finished it stays where it was put, and `r` slides it along its side.
+  A box that leaves the line no cell at all still has it pass behind,
+  and the status line still says so.
+
 ### Diagrams written as text: layout
 
 The boxes of a description are placed by its arrows: in layers from the
