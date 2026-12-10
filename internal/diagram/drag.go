@@ -2,7 +2,9 @@ package diagram
 
 import (
 	"maps"
+	"runtime"
 	"slices"
+	"sync/atomic"
 )
 
 // Drag is a change to the place or size of shapes that is made in steps and
@@ -52,6 +54,15 @@ type Drag struct {
 	// had when the drag began as it is in the frame the shapes have now.
 	// Such a line is routed from that instead of from its old route.
 	hints map[*Line][]Point
+	// rerouted are the lines that the step being tried has taken round a
+	// box (see detour).
+	rerouted []*Line
+	// ahead is where the steps that are worked out before they are asked
+	// for are kept, and nil for a drag that has none (see Ahead).
+	ahead *ahead
+	// halt is set on a drag that works out a step ahead. Once what it
+	// points to is set, the step is no longer wanted, and is not made.
+	halt *atomic.Bool
 }
 
 // heldEnd is where an attached end of a line was when a drag began: how it
@@ -70,17 +81,32 @@ type heldEnd struct {
 func (d *Document) Drag(shapes []Shape) *Drag {
 	g := &Drag{d: d, shapes: shapes, routes: map[*Line][]Point{}, held: map[*Line][2]heldEnd{}, together: map[*Line]map[*Line]bool{}}
 	touched := append([]Shape(nil), shapes...)
+	// Every line with the area it takes up and its straight parts, worked
+	// out once: each is looked at with every other.
+	type laid struct {
+		l     *Line
+		area  Rect
+		parts []track
+	}
+	var all []laid
 	for _, s := range d.shapes {
-		l, ok := s.(*Line)
-		if !ok || (d.Box(l.Ends[0].Attach.Box) == nil && d.Box(l.Ends[1].Attach.Box) == nil) {
+		if l, ok := s.(*Line); ok {
+			all = append(all, laid{l, l.Bounds(), tracksOf(l.Points)})
+		}
+	}
+	for _, mine := range all {
+		l := mine.l
+		if d.Box(l.Ends[0].Attach.Box) == nil && d.Box(l.Ends[1].Attach.Box) == nil {
 			continue
 		}
 		g.lines = append(g.lines, l)
 		g.routes[l] = append([]Point(nil), l.Points...)
 		g.together[l] = map[*Line]bool{}
-		for _, s := range d.shapes {
-			if m, ok := s.(*Line); ok && m != l && runTogether(l.Points, m.Points) {
-				g.together[l][m] = true
+		// Two lines that run together have cells in common, so only the
+		// ones whose areas meet are looked at part by part.
+		for _, other := range all {
+			if other.l != l && mine.area.Overlaps(other.area) && tracksTogether(mine.parts, other.parts) {
+				g.together[l][other.l] = true
 			}
 		}
 		var held [2]heldEnd
@@ -106,7 +132,10 @@ func (d *Document) Drag(shapes []Shape) *Drag {
 
 // Cancel puts the shapes, and the lines that followed them, back the way
 // they were when the drag began.
-func (g *Drag) Cancel() { g.restore() }
+func (g *Drag) Cancel() {
+	g.unforeseen()
+	g.restore()
+}
 
 // Mark returns a function that puts the shapes, the lines that follow
 // them and the drag itself back the way they are now, so that a step taken
@@ -162,34 +191,68 @@ func (g *Drag) Mark() (back func()) {
 // taken across a box that does not move.
 func (g *Drag) Move(dx, dy int) (int, int) {
 	g.Squeezed, g.Tied = false, false
-	moving, picked := map[ID]bool{}, map[*Line]bool{}
-	var rigid []Shape
-	for _, s := range g.shapes {
-		switch s := s.(type) {
-		case *Box:
-			moving[s.id] = true
-			rigid = append(rigid, s)
-		case *Line:
-			picked[s] = true
-		default:
-			rigid = append(rigid, s)
-		}
+	m := g.sort()
+	area := g.extent(m)
+	if area.Empty() {
+		g.Tied = true
+		return 0, 0
 	}
+	dx, dy = g.d.fit(area, dx, dy)
+	for n := max(abs(dx), abs(dy)); n > 0; n-- {
+		sx, sy := min(max(dx, -n), n), min(max(dy, -n), n)
+		if g.step(m, sx, sy) {
+			return sx, sy
+		}
+		g.Squeezed = true
+	}
+	return 0, 0
+}
+
+// roles is what a move does with the shapes and the lines of the drawing.
+type roles struct {
+	// moving names the boxes that are moved, and rigid holds everything
+	// that goes along as it is: the shapes of the drag but for the lines
+	// that are routed again, and the lines that are taken along with their
+	// boxes.
+	moving map[ID]bool
+	rigid  []Shape
 	// The lines that are routed again, those of them that have a free end
 	// which goes along, the ones that come off their boxes, the ones that
 	// go along as they are and the ones that stay.
-	var follow, tethered, loose, along, still []*Line
-	for _, s := range g.d.shapes {
+	follow, tethered, loose, along, still []*Line
+	// changed are the lines that a step may leave different, and at says
+	// where among the shapes of the drawing each line is.
+	changed []Shape
+	at      map[*Line]int
+}
+
+// sort says what a move does with each shape, as the drawing is now.
+func (g *Drag) sort() *roles {
+	m := &roles{moving: map[ID]bool{}, at: map[*Line]int{}}
+	picked := map[*Line]bool{}
+	for _, s := range g.shapes {
+		switch s := s.(type) {
+		case *Box:
+			m.moving[s.id] = true
+			m.rigid = append(m.rigid, s)
+		case *Line:
+			picked[s] = true
+		default:
+			m.rigid = append(m.rigid, s)
+		}
+	}
+	for i, s := range g.d.shapes {
 		l, ok := s.(*Line)
 		if !ok {
 			continue
 		}
+		m.at[l] = i
 		moves, stays, free := 0, 0, 0
 		for _, end := range l.Ends {
 			switch {
 			case g.d.Box(end.Attach.Box) == nil:
 				free++
-			case moving[end.Attach.Box]:
+			case m.moving[end.Attach.Box]:
 				moves++
 			default:
 				stays++
@@ -199,35 +262,41 @@ func (g *Drag) Move(dx, dy int) (int, int) {
 		switch {
 		case moves == 0 && !picked[l]:
 			if stays > 0 && known {
-				still = append(still, l)
+				m.still = append(m.still, l)
 			}
 		case moves == 0 && stays > 0 && l.Group() != 0:
 			if free > 0 {
-				follow, tethered = append(follow, l), append(tethered, l)
+				m.follow, m.tethered = append(m.follow, l), append(m.tethered, l)
 			} else if known {
-				still = append(still, l)
+				m.still = append(m.still, l)
 			}
 		case moves == 0:
-			rigid = append(rigid, l)
+			m.rigid = append(m.rigid, l)
 			if stays > 0 {
-				loose = append(loose, l)
+				m.loose = append(m.loose, l)
 			}
 		case stays > 0, free > 0 && !picked[l]:
-			follow = append(follow, l)
+			m.follow = append(m.follow, l)
 		default:
-			rigid = append(rigid, l)
+			m.rigid = append(m.rigid, l)
 			if known {
-				along = append(along, l)
+				m.along = append(m.along, l)
 			}
 		}
 	}
+	m.changed = shapesOf(slices.Concat(m.follow, m.along, m.still, m.loose))
+	return m
+}
 
+// extent returns the area that has to stay on the canvas when the shapes
+// are moved, which is empty if there is nothing to move.
+func (g *Drag) extent(m *roles) Rect {
 	// How far the shapes can go is a matter of where they are, not of the
 	// way round a box that a line among them is taking just now.
-	detours := Remember(shapesOf(along))
-	g.plain(along, g.dx, g.dy)
-	area := Extent(rigid)
-	for _, l := range tethered {
+	detours := Remember(shapesOf(m.along))
+	g.plain(m.along, g.dx, g.dy)
+	area := Extent(m.rigid)
+	for _, l := range m.tethered {
 		// The free end has to stay on the canvas too.
 		p := g.d.freeEnd(l, shifted(g.routes[l], g.dx, g.dy))
 		if cell := (Rect{X: p.X, Y: p.Y, W: 1, H: 1}); area.Empty() {
@@ -237,46 +306,73 @@ func (g *Drag) Move(dx, dy int) (int, int) {
 		}
 	}
 	detours()
-	if area.Empty() {
-		g.Tied = true
-		return 0, 0
-	}
-	dx, dy = g.d.fit(area, dx, dy)
+	return area
+}
 
-	changed := shapesOf(slices.Concat(follow, along, still, loose))
-	for n := max(abs(dx), abs(dy)); n > 0; n-- {
-		sx, sy := min(max(dx, -n), n), min(max(dy, -n), n)
-		back := Remember(changed)
-		g.behindNow = 0
-		shift(rigid, sx, sy)
-		// The lines that come off their boxes do so before the others are
-		// routed, which keep apart from where a line leaves its box.
-		for _, l := range loose {
-			for e := range l.Ends {
-				if !moving[l.Ends[e].Attach.Box] {
-					l.Ends[e].Attach = Attach{}
-				}
+// step takes the shapes sx columns and sy rows further, which is a way
+// they can go without leaving the canvas, and reports whether it could:
+// every line that follows has a route there. If that was worked out ahead
+// (see Ahead), it is not worked out again.
+func (g *Drag) step(m *roles, sx, sy int) bool {
+	to := [2]int{g.dx + sx, g.dy + sy}
+	if o := g.foreseen(to); o != nil {
+		return g.take(m, o, sx, sy)
+	}
+	ok := g.try(m, sx, sy)
+	g.learned(to, m, ok)
+	return ok
+}
+
+// try is step for a step that has to be worked out. What it leaves, and
+// whether there is a way, depends on where the step ends and not on where
+// it began: a step that fails leaves everything as it was, and one that
+// does not leaves each line that it changes with a route worked out from
+// the one it had when the drag began.
+func (g *Drag) try(m *roles, sx, sy int) bool {
+	if g.halt != nil && g.halt.Load() {
+		return false // worked out ahead, and no longer wanted
+	}
+	back := Remember(m.changed)
+	g.behindNow, g.rerouted = 0, g.rerouted[:0]
+	shift(m.rigid, sx, sy)
+	// The lines that come off their boxes do so before the others are
+	// routed, which keep apart from where a line leaves its box.
+	g.letGo(m)
+	g.plain(m.along, g.dx+sx, g.dy+sy)
+	g.plain(m.still, 0, 0)
+	g.tether(m, g.dx+sx, g.dy+sy)
+	g.reset(m.follow)
+	g.face(m.follow)
+	stays := func(b *Box) bool { return !m.moving[b.id] }
+	moves := func(b *Box) bool { return m.moving[b.id] }
+	if g.follow(m.follow) && g.detour(m.along, stays) && g.detour(m.still, moves) {
+		g.dx, g.dy, g.Behind = g.dx+sx, g.dy+sy, g.behindNow
+		return true
+	}
+	shift(m.rigid, -sx, -sy)
+	back()
+	return false
+}
+
+// letGo takes the lines that come off their boxes off them.
+func (g *Drag) letGo(m *roles) {
+	for _, l := range m.loose {
+		for e := range l.Ends {
+			if !m.moving[l.Ends[e].Attach.Box] {
+				l.Ends[e].Attach = Attach{}
 			}
 		}
-		g.plain(along, g.dx+sx, g.dy+sy)
-		g.plain(still, 0, 0)
-		g.hints = map[*Line][]Point{}
-		for _, l := range tethered {
-			g.hints[l] = shifted(g.routes[l], g.dx+sx, g.dy+sy)
-		}
-		g.reset(follow)
-		g.face(follow)
-		stays := func(b *Box) bool { return !moving[b.id] }
-		moves := func(b *Box) bool { return moving[b.id] }
-		if g.follow(follow) && g.detour(along, stays) && g.detour(still, moves) {
-			g.dx, g.dy, g.Behind = g.dx+sx, g.dy+sy, g.behindNow
-			return sx, sy
-		}
-		shift(rigid, -sx, -sy)
-		back()
-		g.Squeezed = true
 	}
-	return 0, 0
+}
+
+// tether sets the routes that the lines with a free end which goes along
+// are routed from, for the shapes x columns and y rows from where they
+// were when the drag began.
+func (g *Drag) tether(m *roles, x, y int) {
+	g.hints = map[*Line][]Point{}
+	for _, l := range m.tethered {
+		g.hints[l] = shifted(g.routes[l], x, y)
+	}
 }
 
 // Resize moves the given corner of every one of the boxes, which are among
@@ -299,6 +395,7 @@ func (g *Drag) Move(dx, dy int) (int, int) {
 // Any other line with an end on a box stays as it is unless one of the
 // boxes lies on it; then it goes round that box.
 func (g *Drag) Resize(boxes []*Box, c Corner, dx, dy int) (int, int) {
+	g.unforeseen()
 	g.Squeezed = false
 	if len(boxes) == 0 {
 		return 0, 0
@@ -659,7 +756,7 @@ func (d *Document) giveWay(l *Line, hint []Point) {
 			continue
 		}
 		if walls == nil {
-			if walls = d.course(l, hint).walls; len(walls) == 0 {
+			if walls = d.walls(l, hint); len(walls) == 0 {
 				return
 			}
 		}
@@ -788,6 +885,15 @@ func (g *Drag) follow(lines []*Line) bool {
 		g.d.giveWay(l, l.Points)
 	}
 	for _, l := range lines {
+		if g.halt != nil {
+			if g.halt.Load() {
+				return false // worked out ahead, and no longer wanted
+			}
+			// What is worked out ahead gives way to what is asked for
+			// now, a key or the screen, which may have no processor of
+			// its own.
+			runtime.Gosched()
+		}
 		hint := g.hint(l)
 		if hint == nil {
 			hint = l.Points
@@ -869,14 +975,33 @@ func (d *Document) freeEnd(l *Line, pts []Point) Point {
 // a line was drawn behind and stays behind is left alone. It reports
 // false, with some of the lines changed, if one of them has no route.
 func (g *Drag) detour(lines []*Line, across func(*Box) bool) bool {
+	if len(lines) == 0 {
+		return true
+	}
+	var boxes []*Box
+	for _, x := range g.d.Boxes() {
+		if across(x) {
+			boxes = append(boxes, x)
+		}
+	}
 	for _, l := range lines {
+		// Few lines pass behind one of the boxes at all, and only for
+		// those does it matter whether the box is in the line's way.
 		hit := false
-		for _, x := range g.d.course(l, l.Points).walls {
-			hit = hit || (across(x) && cellsBehind(l.Points, x.Rect) > 0)
+		var walls []*Box
+		for _, x := range boxes {
+			if hit || cellsBehind(l.Points, x.Rect) == 0 {
+				continue
+			}
+			if walls == nil {
+				walls = g.d.walls(l, l.Points)
+			}
+			hit = slices.Contains(walls, x)
 		}
 		if !hit {
 			continue
 		}
+		g.rerouted = append(g.rerouted, l)
 		g.d.giveWay(l, l.Points)
 		pts, ok := g.d.rerouteVia(l, l.Points, g.apart(l, l.Points, nil)...)
 		if !ok {

@@ -45,6 +45,7 @@ type Part struct {
 //
 // Arrange is for a drag that makes no other change.
 func (g *Drag) Arrange(parts []Part) (went []Point, ok bool) {
+	g.unforeseen()
 	g.Squeezed, g.Tied = false, false
 	went = make([]Point, len(parts))
 	for i, p := range parts {

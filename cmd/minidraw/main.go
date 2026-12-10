@@ -18,6 +18,10 @@ import (
 	"minidraw/internal/term"
 )
 
+// version is the release this is. It is what -version prints, and the
+// first line of -h.
+const version = "1.0.0"
+
 const (
 	// maxSide keeps sizes typed on the command line within reason.
 	maxSide = diagram.MaxSide
@@ -40,11 +44,14 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 	export := fs.String("export", "", "write the drawing in FILE out as text and exit, without a screen: `FORMAT` is txt for the drawing as it looks on screen, or ascii for the same with + - | for borders and lines and > < ^ v for arrow heads")
 	commands := fs.String("run", "", "run the commands in the file `COMMANDS` on the drawing in FILE and exit, without a screen: the commands typed after : in the editor, one to a line, such as  export ascii flow.txt  (- reads them from the standard input)")
 	overwrite := fs.Bool("overwrite", false, "with -run, let the commands write over files that are there already")
+	sayVersion := fs.Bool("version", false, "print which minidraw this is, as  minidraw "+version+",  and exit")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: minidraw [-canvas WIDTHxHEIGHT] [FILE]")
+		fmt.Fprintln(stderr, "minidraw "+version+", a diagram editor for the terminal")
+		fmt.Fprintln(stderr, "\nusage: minidraw [-canvas WIDTHxHEIGHT] [FILE]")
 		fmt.Fprintln(stderr, "       minidraw -play KEYS [-size WIDTHxHEIGHT] [-cursor] [-canvas WIDTHxHEIGHT] [FILE]")
 		fmt.Fprintln(stderr, "       minidraw -export FORMAT FILE [OUT]")
 		fmt.Fprintln(stderr, "       minidraw -run COMMANDS [-overwrite] FILE")
+		fmt.Fprintln(stderr, "       minidraw -version")
 		fs.PrintDefaults()
 		fmt.Fprintln(stderr, "\nFILE is the drawing to open. If there is no such file yet, it is the name")
 		fmt.Fprintln(stderr, "that a new drawing is saved under. FILE can also be a diagram written as")
@@ -61,6 +68,8 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 		fmt.Fprintln(stderr, "would write over a file, unless -overwrite is given.")
 		fmt.Fprintln(stderr, "\nIn a -play script ordinary characters are typed as they stand and other keys")
 		fmt.Fprintln(stderr, "are named in angle brackets: <Right*12><S-Down><Enter><Esc><Resize 100x30>.")
+		fmt.Fprintln(stderr, "A click of the mouse is <Click 12,5>, the column and the row on the screen,")
+		fmt.Fprintln(stderr, "and a drag is <Press 12,5><Drag 14,6><Release 14,6>.")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -74,6 +83,18 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if *sayVersion {
+		for _, other := range []string{"play", "size", "cursor", "canvas", "export", "run", "overwrite"} {
+			if given[other] {
+				return usage("-version says which minidraw this is and exits: it does not go with -%s", other)
+			}
+		}
+		if fs.NArg() > 0 {
+			return usage("-version says which minidraw this is and exits: it opens no file, so %q has no place after it", fs.Arg(0))
+		}
+		fmt.Fprintln(stdout, "minidraw "+version)
+		return 0
+	}
 	if given["export"] {
 		for _, other := range []string{"play", "size", "cursor", "canvas", "run", "overwrite"} {
 			if given[other] {

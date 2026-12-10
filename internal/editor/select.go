@@ -20,6 +20,13 @@ type grab struct {
 	cursor diagram.Point // where the cursor was at the start
 	keep   margins       // and what the view kept in sight beyond it
 	dx, dy int           // how far a Move has taken the shapes
+	// way is the step that the arrow key last pressed in Move asked for,
+	// and run how many times in a row it has been asked for.
+	way [2]int
+	run int
+	// owed is how many presses of that key have not been acted on yet
+	// (see stepBy).
+	owed int
 
 	// Resize changes either boxes, all by the same corner, with the cursor
 	// on that corner of lead, or one line, with the cursor on its point,
@@ -408,6 +415,9 @@ func (e *Editor) grabSelection() bool {
 func (e *Editor) release(keep bool) {
 	g, was := e.grab, e.mode
 	e.grab, e.mode = grab{}, Normal
+	if g.drag != nil {
+		g.drag.Ahead()
+	}
 	if !keep {
 		g.drag.Cancel()
 		e.cursor, e.keep = g.cursor, g.keep
@@ -477,7 +487,57 @@ const tiedNote = "Nothing to move: these lines are attached to boxes at both end
 func (e *Editor) startMove() {
 	if e.grabSelection() {
 		e.mode = Move
+		if !e.snapping() {
+			e.grab.drag.Ahead(stepsAfter(0, 0, 0)...)
+		}
 	}
+}
+
+// aheadOf is how many steps the same way a move is worked out ahead of
+// the arrow key that is held down: a quarter of a second of them, as fast
+// as a keyboard repeats, which is more than a step takes to work out.
+const aheadOf = 8
+
+// stepsAfter returns where the arrow keys are likely to take a move next,
+// as steps from where it is now and the likeliest first, after a key that
+// asked for a step by dx columns and dy rows for the run-th time in a
+// row. Drag.Ahead begins to work them out before the next key comes.
+//
+// The same step again comes first, then one to either side and the step
+// back, then more steps the same way: a key that has just been pressed
+// may be held down or followed by another. A key that has been pressed
+// three times or more is taken to be held down, and has all its steps
+// before the ones to the sides: those are worth less than keeping ahead
+// of it. After a step that was not made, which is how a move begins, they
+// are the four that an arrow key alone asks for and the place itself,
+// which is come back to.
+func stepsAfter(dx, dy, run int) [][2]int {
+	if run == 0 {
+		return [][2]int{{1, 0}, {0, 1}, {-1, 0}, {0, -1}, {0, 0}}
+	}
+	sign := func(n int) int { return min(max(n, -1), 1) }
+	side, back := [2]int{sign(dy), sign(dx)}, [2]int{-dx, -dy}
+	near := [][2]int{side, {-side[0], -side[1]}, back}
+	far := aheadOf
+	if abs(dx) > 1 || abs(dy) > 1 {
+		far = 2 // a jump
+		near = append(near, [2]int{-sign(dx), -sign(dy)})
+	}
+	var on [][2]int
+	for n := 1; n <= far; n++ {
+		on = append(on, [2]int{n * dx, n * dy})
+	}
+	if run >= 3 {
+		return append(on, near...)
+	}
+	return append(append(on[:1:1], near...), on[1:]...)
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
 
 func (e *Editor) moveKey(k input.Key) {
@@ -489,24 +549,142 @@ func (e *Editor) moveKey(k input.Key) {
 		g.dx, g.dy = g.dx+dx, g.dy+dy
 		e.cursor = e.onCanvas(diagram.Point{X: g.cursor.X + g.dx, Y: g.cursor.Y + g.dy})
 	case isArrow:
-		dx, dy = g.drag.Move(dx, dy)
-		switch {
-		case dx != 0 || dy != 0:
-			e.msg = behindNote(g.drag)
-		case g.drag.Squeezed:
-			e.msg = "No room: a line attached to the box needs a cell beside it"
-		case g.drag.Tied:
-			e.msg = tiedNote
-		default:
-			e.msg = "No room: the selection has reached the edge of the canvas"
-		}
-		g.dx, g.dy = g.dx+dx, g.dy+dy
-		// The cursor goes along, so the view follows the selection.
-		e.cursor = e.onCanvas(diagram.Point{X: g.cursor.X + g.dx, Y: g.cursor.Y + g.dy})
+		e.stepBy(dx, dy, g.owed+max(e.times, 1), false)
 	case isEnter(k), k.Is('m', 0):
 		e.release(true)
 	case k.Code == input.Esc, isInterrupt(k):
 		e.release(false)
+	}
+}
+
+// stepBy acts on presses of the arrow key that asks a move for a step by
+// dx columns and dy rows: one press, or the presses that have piled up
+// (see HandleKeys), together with the ones still owed.
+//
+// Each press is a step for as long as the steps are known already, which
+// takes no time (see diagram.Drag.Ahead). Where the next step is not
+// known, the selection is taken as many steps further as gets it to the
+// furthest place that is known, in one, like a jump. The presses that are
+// left when no place further on is known are owed: the selection is where
+// it could be taken to at once, and the place it should be in is being
+// worked out, and the ones beyond it. It gets there when they are known
+// (see CatchUp), without a step for every place on the way if the key
+// comes faster than the places can be worked out. So a key that is held
+// down is never kept waiting, and nothing is left to do when it is let go
+// but the last step.
+//
+// With wait set nothing is owed: what cannot be done at once is waited
+// for. Nor is anything owed where nothing is being worked out ahead, as
+// for a selection that few lines follow: then the presses are one step
+// that many times as long, made here and now.
+func (e *Editor) stepBy(dx, dy, presses int, wait bool) {
+	g := &e.grab
+	if way := [2]int{dx, dy}; way != g.way {
+		g.way, g.run = way, 0
+	}
+	wentX, wentY, moved, left := 0, 0, false, presses
+	move := func(times int) {
+		mx, my := g.drag.Move(dx*times, dy*times)
+		wentX, wentY, left = wentX+mx, wentY+my, left-times
+		if moved = mx != 0 || my != 0; !moved {
+			left = 0 // nor would the presses after it go anywhere
+		}
+	}
+	for left > 0 {
+		if g.drag.Ready(dx, dy) {
+			move(1)
+		} else if times := g.drag.Known(dx, dy, left); times > 0 {
+			move(times)
+		} else {
+			break
+		}
+	}
+	// Where the selection should be comes first of what is worked out
+	// ahead, then what the key may ask for next, then the places that
+	// were passed over, which are on the way back.
+	plan := func() [][2]int {
+		var steps [][2]int
+		for _, step := range stepsAfter(dx, dy, g.run+presses-left) {
+			steps = append(steps, [2]int{left*dx + step[0], left*dy + step[1]})
+		}
+		if left > 0 {
+			steps = append([][2]int{{left * dx, left * dy}}, steps...)
+		}
+		for n := left - 1; n > 0; n-- {
+			steps = append(steps, [2]int{n * dx, n * dy})
+		}
+		return steps
+	}
+	if left > 0 && (wait || !g.drag.Ahead(plan()...)) {
+		move(left)
+	}
+	went := presses - left
+	g.owed, g.run = left, g.run+went
+	switch {
+	case moved:
+		e.msg = behindNote(g.drag)
+	case went == 0:
+		// Nothing was asked of the drag: it has nothing to say.
+	case g.drag.Squeezed:
+		e.msg = "No room: a line attached to the box needs a cell beside it"
+	case g.drag.Tied:
+		e.msg = tiedNote
+	default:
+		e.msg = "No room: the selection has reached the edge of the canvas"
+	}
+	switch {
+	case left > 0:
+	case moved:
+		g.drag.Ahead(plan()...)
+	case went > 0:
+		g.run = 0
+		g.drag.Ahead(stepsAfter(0, 0, 0)...)
+	}
+	g.dx, g.dy = g.dx+wentX, g.dy+wentY
+	// The cursor goes along, so the view follows the selection.
+	e.cursor = e.onCanvas(diagram.Point{X: g.cursor.X + g.dx, Y: g.cursor.Y + g.dy})
+}
+
+// Behind reports whether presses of an arrow key that moves the selection
+// are still to be acted on: the place they ask for is being worked out
+// (see stepBy). Progress says when to call CatchUp, which acts on them,
+// and so does the next key.
+func (e *Editor) Behind() bool { return e.mode == Move && e.grab.owed > 0 }
+
+// Progress returns a channel that is sent to when CatchUp may have
+// something to do. It is nil if the editor is not behind.
+func (e *Editor) Progress() <-chan struct{} {
+	if !e.Behind() {
+		return nil
+	}
+	if told := e.grab.drag.Progress(); told != nil {
+		return told
+	}
+	// Nothing is being worked out that could be heard of: CatchUp has to
+	// do the work itself, and may as well at once.
+	return atOnce
+}
+
+// atOnce is a channel that never keeps anyone waiting.
+var atOnce = func() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()
+
+// CatchUp acts on the presses that the editor is behind with, as far as
+// it can at once.
+func (e *Editor) CatchUp() { e.catchUp(false) }
+
+// Settle acts on all the presses that the editor is behind with, however
+// long that takes.
+func (e *Editor) Settle() { e.catchUp(true) }
+
+func (e *Editor) catchUp(wait bool) {
+	if e.Behind() {
+		g := &e.grab
+		e.stepBy(g.way[0], g.way[1], g.owed, wait)
+		e.scroll()
 	}
 }
 

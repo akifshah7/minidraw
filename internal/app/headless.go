@@ -60,6 +60,14 @@ func (hl *Headless) Step(st input.Step) error {
 	return hl.Paint()
 }
 
+// Paint shows what the editor has come to once it has acted on every key
+// it was given: a script says what is pressed, not when, so nothing is
+// put off as it may be at a keyboard (see Session.Progress).
+func (hl *Headless) Paint() error {
+	hl.Editor.Settle()
+	return hl.Session.Paint()
+}
+
 // Screen returns what the emulated terminal shows, as text: one line per
 // row, the last being the status line.
 func (hl *Headless) Screen() string { return hl.Term.Text() }

@@ -11,6 +11,7 @@ import (
 
 	"minidraw/internal/diagram"
 	"minidraw/internal/editor"
+	"minidraw/internal/input"
 	"minidraw/internal/term"
 	"minidraw/internal/vt"
 )
@@ -99,23 +100,30 @@ func (f *fakeHost) size() (int, int) {
 
 func startRun(t *testing.T) *fakeHost {
 	t.Helper()
+	// The editor is made for another size than the terminal has: Run
+	// asks the terminal.
+	return startRunOn(t, editor.New(diagram.New(100, 50), 20, 5), 80, 8, " NORMAL  0,0")
+}
+
+// startRunOn runs the editor on a terminal of w columns by h rows and
+// waits for the first screen, which has first in it.
+func startRunOn(t *testing.T, ed *editor.Editor, w, h int, first string) *fakeHost {
+	t.Helper()
 	keysR, keysW := io.Pipe()
 	f := &fakeHost{
-		t: t, term: vt.New(80, 8), w: 80, h: 8,
+		t: t, term: vt.New(w, h), w: w, h: h,
 		keys:    keysW,
 		resized: make(chan os.Signal, 1),
 		stop:    make(chan os.Signal, 1),
 		result:  make(chan error, 1),
 	}
 	go func() {
-		// The editor is made for another size than the terminal has: Run
-		// asks the terminal.
-		f.result <- Run(editor.New(diagram.New(100, 50), 20, 5), Host{In: keysR, Out: f, Size: f.size, Resized: f.resized, Stop: f.stop})
+		f.result <- Run(ed, Host{In: keysR, Out: f, Size: f.size, Resized: f.resized, Stop: f.stop})
 	}()
 	// If the test fails before Run has ended, end it, so no goroutine is
 	// left reading.
 	t.Cleanup(func() { keysW.Close() })
-	f.waitFor("the first screen", func(tm *vt.Terminal) bool { return strings.Contains(tm.Text(), " NORMAL  0,0") })
+	f.waitFor("the first screen", func(tm *vt.Terminal) bool { return strings.Contains(tm.Text(), first) })
 	return f
 }
 
@@ -187,6 +195,65 @@ func TestRunUntilQuit(t *testing.T) {
 	f.send("y")
 	if err := f.finish(); err != nil {
 		t.Errorf("Run = %v, want nil after quitting", err)
+	}
+}
+
+// A box with many lines on it cannot be taken a step further as fast as
+// the keys of a key held down come in. Run does not wait for the steps:
+// it shows the box as far as it has got, and goes on showing it further
+// as the places are worked out, with no key to prompt it, until the box
+// is where the keys asked for.
+func TestRunCatchesUpWithAKeyHeldDown(t *testing.T) {
+	hub := func() (*diagram.Document, *editor.Editor) {
+		d := diagram.New(100, 36)
+		bus, err := d.AddBox(diagram.Rect{X: 42, Y: 16, W: 14, H: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 12; i++ {
+			b, err := d.AddBox(diagram.Rect{X: 3 + 16*(i%6), Y: 3 + 24*(i/6), W: 10, H: 3})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.Connect(bus, b, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The cursor on the box, and the box selected.
+		ed := editor.New(d, 104, 38)
+		steps, err := input.ParseScript("<Right*43><Down*16>s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, st := range steps {
+			ed.HandleKey(st.Key)
+		}
+		return d, ed
+	}
+	want, byOne := hub()
+	steps, err := input.ParseScript("m<Right*25><Down*6><Enter>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range steps {
+		byOne.HandleKey(st.Key)
+	}
+
+	d, ed := hub()
+	f := startRunOn(t, ed, 104, 38, " NORMAL  43,16  1 selected")
+	f.send("m" + strings.Repeat("\x1b[C", 25))
+	f.waitFor("the box 25 to the right", func(tm *vt.Terminal) bool { return strings.Contains(tm.Text(), " MOVE  68,16  +25,+0") })
+	// More keys while it is behind, and a key that ends the move.
+	f.send(strings.Repeat("\x1b[B", 6) + "\r")
+	f.waitFor("the box put down", func(tm *vt.Terminal) bool { return strings.Contains(tm.Text(), " NORMAL  68,22") })
+	f.send("q")
+	f.waitFor("the question", func(tm *vt.Terminal) bool { return strings.Contains(tm.Text(), "Quit anyway?") })
+	f.send("y")
+	if err := f.finish(); err != nil {
+		t.Errorf("Run = %v, want nil after quitting", err)
+	}
+	if a, b := string(d.Encode()), string(want.Encode()); a != b {
+		t.Errorf("the drawing is\n%s\nand, with the keys one by one,\n%s", diagram.PlainText(d.Shapes(), false), diagram.PlainText(want.Shapes(), false))
 	}
 }
 

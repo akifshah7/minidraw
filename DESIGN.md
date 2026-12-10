@@ -19,7 +19,7 @@ Each layer only knows about the ones above it in this table.
 | `internal/vt` | A small terminal emulator. It reads what the painter writes and keeps the resulting screen, so the screen can be read back as text. |
 | `internal/editor` | The editor: cursor, scrolling, modes, what each key does, which file the drawing is kept in, the history that undo goes back in. Takes `Key`s, returns a `Screen`. No terminal, no clock; files through an interface (`Files`), which is the disk unless a test says otherwise. |
 | `internal/app` | Glue: `Session` (decoder + editor + painter, stepped by the caller), `Run` (the loop on a real terminal), `Headless` (the same on the emulator). |
-| `cmd/minidraw` | Flags, the file to open, raw mode, signals, and `-export`, which needs none of the layers between `file` and here. |
+| `cmd/minidraw` | Flags, the file to open, raw mode, signals, and `-export`, which needs none of the layers between `file` and here. The number of the release is the constant `version` here: `-version` prints it and `-h` begins with it. It is not the number in the first line of a drawing's file, which is that of the format. |
 
 ## The drawing
 
@@ -539,12 +539,56 @@ the cell next to it, straight out from the side. A route between two such
 cells never needs to turn anywhere but on a few rows and columns: the ones
 the two cells are in and the ones next to them, the ones half way between,
 the ones one and two cells outside each box, and the ones beside each other
-line and past its ends. Where those cross is where a route can turn. The
-search goes on from the cheapest crossing reached so far, over and over,
-until the far end is the cheapest (Dijkstra's algorithm, with the direction
-a crossing was reached in as part of the place, since turning costs).
+line and past its ends. Where those cross is where a route can turn.
 `TestSearchLooksAlongEnoughRows` checks that looking along every row and
 column of the canvas finds nothing cheaper.
+
+**The search** (`search.go`). A place in the search is a crossing together
+with the direction it was reached in, since turning costs. The search goes
+on, over and over, from the place that could still be on the cheapest way
+of all: the one for which what it cost to get there, and the least it can
+cost to go on from there to the far end, come to the least (the A*
+algorithm). The least it can cost to go on is counted as if nothing were
+in the way: the cells between the place and the far end, and the corners
+it takes to come to the far end the right way round (`fewestTurns`), since
+a line that heads away from where it has to go needs two to come round.
+
+- **What that saves** depends on the drawing. With a clear way the search
+  goes on from a few places in a hundred. In a crowded drawing, where
+  lines share cells and go round each other and a route costs ten times
+  what it would with nothing in its way, the count says little, and
+  with it alone the search goes on from about half the places there
+  are.
+- **Back from the far end first** (`searchBack`). Much of what a route
+  costs over its cells and corners it costs near its ends, where the
+  other lines on its boxes have to be crossed and gone round. So the
+  search is first made the other way for a while, from the far end back,
+  taking the places in the order of how much more than their cells and
+  corners it costs to go on from them. For the places it gets to, that
+  is what going on from there really costs. For every other place it
+  says how much more than the count that costs at the least: a way from
+  there has to come past the places the search back stopped at. With
+  that counted in, the search from the near end leaves alone the places
+  that only looked as if they led somewhere. It goes back from one
+  place in sixteen, and the two together go on from less than half the
+  places the one did.
+- **Little for each place.** The places reached are kept in trays by
+  what they cost (`reached`), not in a heap that has to be put in order
+  again for every one of them, and what a step and a corner cost at a
+  crossing is worked out when the search first comes to it, which it
+  does to a part of them only.
+- **The same route as ever.** Of the ways that cost the same, which one is
+  taken does not depend on the order the places are come to in. It is
+  said by a rule: a place is come to from the place before it that was
+  itself the cheapest to get to, and of two as cheap from the first in the
+  grid. That is the route a search finds which goes on from the cheapest
+  place reached so far with nothing to guide it (Dijkstra's algorithm),
+  as this one did at first. Which places the search goes on from makes
+  no difference to it, as long as it has gone on from every place that
+  could be on a cheapest way. That search is kept in the tests
+  (`searchAlongPlain`), and `TestSearchFindsWhatThePlainOneDoes` checks,
+  for thousands of lines among random boxes and in crowded drawings, that
+  the two find the same route, cell for cell, at the same cost.
 
 It is made with few boxes and lines first, to be quick: the boxes near the
 two ends and no lines. If the route found reaches further, the boxes near
@@ -593,6 +637,114 @@ A step that would leave an attached end without its cell beside the box,
 which is at the edge of the canvas, is cut down like a step that would take
 a shape off the canvas. A box with a line on its right side stops one cell
 short of the right edge.
+
+### A box with many lines
+
+Every step routes again every line that follows, one after the other,
+each keeping apart from the ones before it. For a box with a few lines
+that is hardly felt. For a message bus with forty arrows on it, in a
+drawing of two hundred boxes where the lines are crowded, it is eighty
+searches and more, which take 30 to 150 ms on one processor and 85 on
+average where the drawing is most crowded. A key held down asks for
+thirty steps a second. None of the work can be left out without the
+lines coming out otherwise, so what is done is about who does it, when,
+and how often.
+
+**A place is worked out once.** What a step leaves depends on where it
+ends and on nothing else (see In steps): not on where it began, nor on
+the steps before it. So a drag that many lines follow keeps what a step
+to each place came to, by how far the place is from where the drag
+began: the lines that were routed again, with their ends, or that the
+step cannot be made (`ahead.go`). A step to a place that is known is
+made by putting those lines where they were, and takes no time. The box
+is back where it has been at once, which is what turning back is.
+`TestAPlaceIsTheSameHoweverItIsComeTo` checks what this rests on, with a
+box taken to the same places by different ways.
+
+**Places are worked out before they are asked for** (`Drag.Ahead`). The
+editor says after every step where the arrow keys are likely to take the
+box next (`stepsAfter`): the same step again, one to either side, the
+step back, and then up to eight steps on the same way, since a key that
+has been pressed may be held. Once it has come three times in a row it is
+taken to be held, and the steps on come before the ones to the sides.
+Those places are worked out in that order by as many hands as the
+machine has processors, each on a copy of the drawing that it takes from
+place to place.
+
+- A place worked out ahead is worked out by the code that makes any
+  step, on a copy that has everything a step goes by, so it is what
+  `Move` would have left. `TestAStepWorkedOutAheadIsTheStepMoveMakes`
+  moves two drawings alike, one of them with places worked out early,
+  guessed rightly and wrongly, waited for and not.
+- What is no longer wanted is given up at the next line it comes to,
+  and a hand gives way after every line to whatever else is waiting, so
+  the keys and the screen are not held up on a machine where the hands
+  have every processor.
+- All that is kept is dropped if anything but the drag changes the
+  drawing, which is checked at every step, and when the drag resizes or
+  arranges instead of moving. Nothing is kept for a drag that fewer than
+  eight lines follow, for a move on the grid, where a step is as long as
+  the way to the next line, or for a drag by the mouse.
+
+**A key is not kept waiting** (`Editor.stepBy`). A press of an arrow key
+is a step if the step is known. If it is not, the box goes at once to
+the furthest place on the way that is known, if there is one, and the
+presses that would take it further are owed: the place they ask for is
+put first of what the hands work out, and the editor goes back to the
+keys and the screen. When a hand has done with a place it says so
+(`Drag.Progress`), and the program, which waits for that as it waits for
+keys, lets the editor catch up and paints (`app.Run`,
+`Editor.CatchUp`). So when the keys come faster than the places can be
+worked out, the box is shown in fewer places than the keys asked for,
+several cells apart, and is never further behind than the one place
+that is being worked out. When the key is let go, there is that one
+place to wait for and no more.
+
+- A key of another kind, or an arrow that points another way, comes
+  after the presses that are owed, which are waited for then
+  (`Editor.Settle`). `Esc` takes the move back and waits for nothing.
+- A script is keys without times, so nothing is owed after any of its
+  keys: `Headless.Paint` settles first. `TestAKeyHeldDownIsCaughtUpWith`
+  and `TestRunCatchesUpWithAKeyHeldDown` give the editor keys faster
+  than it can follow and check that it ends where the keys would have
+  taken it one by one, and `TestTheViewFollowsAStepWhenItIsTaken` that
+  the view is where it would have been.
+
+**Keys that pile up** (`Editor.HandleKeys`). A terminal goes on taking
+keys while the editor is busy, and gives them over together. The same
+arrow key several times over, while a selection is being moved, is a
+step for each press as long as the steps are known. Where nothing is
+worked out ahead, they are one step that many times as long, taken like
+a jump: as far that way as the selection can go. Where nothing stops
+it, that is where the keys would have taken it one by one; where a step
+in between would have been refused, the long step is cut short or
+refused as a whole, as a jump is. Of the cells the mouse was dragged
+through, only the last is looked at: a drag goes to where the mouse is
+from where it began, so the reports in between change nothing
+(`TestDragsThatPileUpEndWhereTheMouseIs`).
+
+With forty arrows on the box that is moved, on a machine with four
+processors:
+
+- A key held down that repeats thirty times a second has the box on
+  screen 15 ms after each press, in every cell of the way, and the box
+  stops with the key. Turned round, it is back in the cell before in
+  10 ms, and so on all the way back.
+- Keys tapped 80 ms apart, with a turn at every other one, are each on
+  screen in 10 to 40 ms; 50 ms apart, in 15 to 70.
+- Four hands work out 38 places a second where the drawing is most
+  crowded. A keyboard that repeats forty or fifty times a second is
+  faster than that: the box is then shown in three places of five to
+  four of five, up to six cells apart, a tenth to a quarter of a second
+  behind the key, and stops a sixth of a second after it.
+
+With two processors a key at thirty a second has the box shown in two
+places of three, 150 ms behind, and with one in two of five, 200 ms
+behind and up to six cells apart; it stops 150 and 275 ms after the key.
+Keys tapped 140 ms apart are on screen in 12 ms on either, and going
+back is as quick as with four. With every step worked out when its key
+came, as it was at first, a step took half a second and more, and a key
+held for two seconds went on moving the box for most of a minute.
 
 ### Moving the end of a line
 
@@ -1681,6 +1833,17 @@ box. `Connect` finds one by trying:
   could cost, its length and the corners its sides need with nothing in
   the way, and no further than the first that could not beat the best
   route found. Two boxes side by side take one search.
+- **Side by side.** The route of one pair does not depend on the route
+  of another, so where the machine has more than one processor the pairs
+  of an arrow are routed at the same time, four of them on average. The
+  arrow then takes the pair it would have taken had they been tried in
+  turn: the first in the order above of the ones that cost least. A pair
+  is not begun once one before it has a route that it could not beat,
+  but one that was begun before that was known is searched for nothing,
+  which one processor would not have done.
+  `TestConnectIsTheSameOnOneProcessor` checks that the drawing is the
+  same either way. The arrows themselves are routed one after the other,
+  since each keeps apart from the ones before it.
 
 `Connect` changes no line that is there: the new one keeps apart from
 the others, as a line routed during a move does (`Document.apart`).
@@ -1706,15 +1869,19 @@ cell of another's head or close along a box, as the lines of a crowded
 drawing do in the editor.
 
 Routing is also what takes time. Twelve boxes and fifteen arrows open
-in a few hundredths of a second, sixty boxes and eighty arrows in a
-quarter of a second, and a hundred boxes with a hundred and twenty
-arrows in about a second. A search looks at every box and every line
-for what a cell costs, so the time goes up faster than the number of
-arrows: two hundred boxes with three hundred arrows take three seconds
-if the arrows are between boxes near each other in the file, and nine
-if they are between boxes anywhere. The layers themselves take no time
-to speak of: a thousand boxes and their arrows are put in layers in a
-few thousandths of a second.
+in a hundredth of a second, sixty boxes and eighty arrows in a tenth,
+and a hundred boxes with a hundred and twenty arrows in an eighth. Two
+hundred boxes with three hundred arrows, which is a drawing so crowded
+that the lines share cells, take two thirds of a second on a machine with
+four processors and one second on one processor; they took six to seventeen
+seconds when every search went on from the cheapest place with nothing
+to guide it, and the pairs of sides were tried one after the other. An
+arrow still takes seven or eight searches, two for each of its four
+pairs of sides, and in a crowded drawing each goes through half its
+grid, so the time goes up faster than the number of arrows.
+`BenchmarkDrawingOfALargeDescription` measures it. The layers
+themselves take no time to speak of: a thousand boxes and their arrows
+are put in layers in a few thousandths of a second.
 
 ### Opening one
 

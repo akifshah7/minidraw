@@ -844,3 +844,83 @@ func FuzzParse(f *testing.F) {
 		survive(t, string(file))
 	})
 }
+
+// serviceMap returns a description of the kind that is written for the
+// services of a company: boxes in tiers, from the ones the outside world
+// reaches down to the stores, each called by one a tier or two up, with
+// more arrows down the tiers between any two and a few back up.
+func serviceMap(boxes, arrows int) *Description {
+	rng := rand.New(rand.NewSource(7))
+	d := &Description{}
+	var tiers [][]string
+	for _, tier := range []struct {
+		kind  string
+		share float64
+	}{{"edge", 0.04}, {"gateway", 0.07}, {"api", 0.2}, {"service", 0.35}, {"worker", 0.15}, {"store", 0.19}} {
+		var names []string
+		for i := max(int(tier.share*float64(boxes)), 1); i > 0 && len(d.Boxes) < boxes; i-- {
+			name := fmt.Sprintf("%s-%d", tier.kind, len(d.Boxes)+1)
+			label := name
+			if rng.Intn(4) == 0 {
+				label += "\nteam " + []string{"core", "growth", "infra"}[rng.Intn(3)]
+			}
+			d.Boxes = append(d.Boxes, Box{Name: name, Label: label, Line: len(d.Boxes) + 1})
+			names = append(names, name)
+		}
+		tiers = append(tiers, names)
+	}
+	there := map[[2]string]bool{}
+	add := func(from, to string) {
+		if from != to && !there[[2]string{from, to}] && !there[[2]string{to, from}] && len(d.Arrows) < arrows {
+			there[[2]string{from, to}] = true
+			d.Arrows = append(d.Arrows, Arrow{From: from, To: to, Line: len(d.Boxes) + len(d.Arrows) + 1})
+		}
+	}
+	pick := func(tier int) string { return tiers[tier][rng.Intn(len(tiers[tier]))] }
+	for t := 1; t < len(tiers); t++ {
+		for _, name := range tiers[t] {
+			add(pick(max(t-1-rng.Intn(4)/3, 0)), name)
+		}
+	}
+	for tries := 0; len(d.Arrows) < arrows && tries < 100*arrows; tries++ {
+		from := rng.Intn(len(tiers))
+		to := min(from+1+rng.Intn(5)/3, len(tiers)-1)
+		if rng.Intn(25) == 0 {
+			to = rng.Intn(from + 1)
+		}
+		add(pick(from), pick(to))
+	}
+	rng.Shuffle(len(d.Arrows), func(i, j int) {
+		d.Arrows[i], d.Arrows[j] = d.Arrows[j], d.Arrows[i]
+		d.Arrows[i].Line, d.Arrows[j].Line = d.Arrows[j].Line, d.Arrows[i].Line
+	})
+	return d
+}
+
+// A description of two hundred boxes with three hundred arrows, which is
+// where the lines are crowded and are routed side by side, is drawn as
+// check says a description is.
+func TestDrawingOfALargeDescription(t *testing.T) {
+	d := serviceMap(200, 300)
+	if len(d.Boxes) != 200 || len(d.Arrows) != 300 {
+		t.Fatalf("%d boxes and %d arrows", len(d.Boxes), len(d.Arrows))
+	}
+	doc, err := d.Drawing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := check(d, doc); err != nil {
+		t.Fatalf("%v\n%s", err, diagram.PlainText(doc.Shapes(), false))
+	}
+}
+
+// What opening such a description takes, less the reading of its file:
+// go test -bench Drawing ./internal/lang
+func BenchmarkDrawingOfALargeDescription(b *testing.B) {
+	d := serviceMap(200, 300)
+	for i := 0; i < b.N; i++ {
+		if _, err := d.Drawing(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

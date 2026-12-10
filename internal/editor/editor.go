@@ -244,7 +244,10 @@ type Editor struct {
 	// full margin away from that edge again (see regain).
 	keep margins
 
-	mode   Mode
+	mode Mode
+	// times is how many presses of the same arrow key the key in hand
+	// stands for (see HandleKeys), if it is more than one.
+	times  int
 	anchor diagram.Point // first corner or start point while placing
 	// downFirst makes a bent line leave its start vertically instead of
 	// horizontally.
@@ -324,10 +327,59 @@ func (e *Editor) Resize(w, h int) {
 	e.regain()
 }
 
+// HandleKeys acts on the keys that came in together, in their order, as
+// HandleKey acts on each. They come one at a time unless the editor is
+// behind, which it is when every step of a move takes longer than the
+// keyboard takes to repeat: a box with dozens of lines on it, all of which
+// are routed again at every step. Then the keys that have piled up are
+// not worked off one by one, which would go on long after the key was let
+// go:
+//
+//   - The same arrow key several times over, while a selection is being
+//     moved, is a step for each press as long as those steps are known
+//     already (see diagram.Drag.Ahead), which takes no time. Then the
+//     selection goes to the furthest place that is known, in one step,
+//     and the presses that would take it further are owed until the
+//     place they ask for has been worked out (see stepBy and Behind).
+//     Where nothing is worked out ahead, all the presses are one step
+//     that many times as long, taken like a jump: as far that way as the
+//     selection can go.
+//   - Of the places the mouse was dragged through, the last is the one
+//     that counts. The selection goes where the mouse is from where it
+//     was picked up, not from where the last report left it, so the
+//     reports in between change nothing.
+func (e *Editor) HandleKeys(keys []input.Key) {
+	for i := 0; i < len(keys); i++ {
+		k := keys[i]
+		dragging := (e.mode == Move || e.mode == Resize) && e.held.on
+		if dragging && k.Code == input.Drag && i+1 < len(keys) && keys[i+1].Code == input.Drag {
+			continue
+		}
+		e.times = 1
+		if _, _, ok := arrow(k); ok && e.mode == Move && !e.snapping() {
+			for i+1 < len(keys) && keys[i+1] == k {
+				e.times++
+				i++
+			}
+		}
+		e.HandleKey(k)
+	}
+	e.times = 1
+}
+
 // HandleKey acts on one key press, or on one thing the mouse did.
 func (e *Editor) HandleKey(k input.Key) {
 	if e.quit || k.Code == input.Unknown {
 		return
+	}
+	// The presses still owed to a move come before any key but another
+	// press of theirs, which joins them, and a key that takes the move
+	// back, which leaves nothing owed.
+	switch dx, dy, ok := arrow(k); {
+	case e.mode == Move && (k.Code == input.Esc || isInterrupt(k)):
+		e.grab.owed = 0
+	case !ok || [2]int{dx, dy} != e.grab.way || e.snapping():
+		e.Settle()
 	}
 	var mouse func()
 	switch k.Code {
@@ -359,6 +411,12 @@ func (e *Editor) HandleKey(k input.Key) {
 		// for undo.
 		e.record(e.hist.doing, false)
 	}
+	e.scroll()
+}
+
+// scroll takes the view along with the cursor, after whatever has moved
+// the cursor.
+func (e *Editor) scroll() {
 	if view := e.follow(e.view); view != e.view {
 		// The user scrolled, so this is where they now want to be.
 		e.view, e.home = view, view

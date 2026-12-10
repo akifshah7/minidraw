@@ -2,7 +2,7 @@
 
 A diagram editor that runs in the terminal: boxes, lines, arrows and text on a canvas you move around in, saved to files and exported as plain text (SVG is planned).
 
-So far it is a canvas to draw on: boxes with labels, lines and arrows that join where they meet and stay attached to the boxes they connect, and free text, all of which can be selected, moved, resized, edited and deleted afterwards, grouped so that several act as one, and locked against changes, and every change can be undone and redone. A drawing is saved to a file that is plain text and opened again exactly as it was, and exported as a picture in plain text, with box-drawing characters or in ASCII. A diagram can also be written down as text, a line for each box and for each arrow between two boxes, and opened as a drawing; where the boxes go is not worked out yet, they are put in rows. There is no SVG export yet. [FEATURES.md](FEATURES.md) lists what is done and what is planned; [DESIGN.md](DESIGN.md) explains how it is built; [CHANGELOG.md](CHANGELOG.md) records what changed.
+This is version 1.0.0, and `minidraw -version` says which one you have. It is a canvas to draw on: boxes with labels, lines and arrows that join where they meet and stay attached to the boxes they connect, and free text, all of which can be selected, moved, resized, edited and deleted afterwards, with the keys or with the mouse, grouped so that several act as one, and locked against changes, and every change can be undone and redone. A drawing is saved to a file that is plain text and opened again exactly as it was, and exported as a picture in plain text, with box-drawing characters or in ASCII. A diagram can also be written down as text, a line for each box and for each arrow between two boxes, and opened as a drawing: the boxes are put in layers, each below the boxes that point at it, and the arrows are routed between them. There is no SVG export yet. [FEATURES.md](FEATURES.md) lists what is done, what is planned and what was decided against; [DESIGN.md](DESIGN.md) explains how it is built; [CHANGELOG.md](CHANGELOG.md) records what changed.
 
     go build -o bin/minidraw ./cmd/minidraw
     ./bin/minidraw                 # a new drawing
@@ -10,6 +10,8 @@ So far it is a canvas to draw on: boxes with labels, lines and arrows that join 
     ./bin/minidraw shop.txt        # open a diagram written as text, as a new drawing
     ./bin/minidraw -export txt network.mdr network.txt   # write it out as text, with no screen
     ./bin/minidraw -run pictures.txt network.mdr         # run a file of : commands on it, with no screen
+    ./bin/minidraw -version        # prints  minidraw 1.0.0
+    ./bin/minidraw -h              # the options, and what goes with what
 
 ## Keys
 
@@ -49,7 +51,7 @@ So far it is a canvas to draw on: boxes with labels, lines and arrows that join 
 | `:` | A command line at the bottom of the screen, as in vim: type the command and press `Enter`. `:w` saves, as `w` does, and `:w deploy.mdr` saves under that name, as `W` does: it asks before it writes over a file that is there already, and that file is the drawing's file from then on. `:q` quits, as `q` does, asking first if there are changes that are not saved. `:q!` quits without asking, and what was not saved is lost. `:wq` saves and then quits; if the drawing could not be saved, the editor stays open and the status line says why. `:export flow.txt` writes the drawing to that file as text, the picture that `E` and `t` write, and `:export ascii flow.txt` the one in ASCII that `E` and `a` write. `:find gateway` puts the cursor on the first shape that has `gateway` in its label or its text, the one highest up and then furthest left, and scrolls to it; capitals do not matter. Those are the commands so far; anything else is named in the status line and does nothing. `Esc` leaves the command line, and so does `Backspace` when nothing is typed. |
 | `o` or `Ctrl+O` | Open another drawing, or a diagram written as text: type its name and press `Enter`. Asks first if this one has changes that are not saved. |
 | `E` | Export the drawing as text, or the selection if there is one: `t` for text as it looks on screen or `a` for ASCII, then type the name of the file and press `Enter`. |
-| `q` or `Ctrl+C` | Quit. Asks first if there are changes that are not saved: `y` quits without them, `w` saves and then quits, any other key stays. |
+| `q`, `Ctrl+C` or `Ctrl+Q` | Quit. Asks first if there are changes that are not saved: `y` quits without them, `w` saves and then quits, any other key stays. |
 
 Lines join boxes and other lines where they meet: end a line on a box's edge, or in the cell next to it, and the edge gets a tee. End a line on another line and that line gets a tee as well. Lines that only cross are not joined: the one going down is drawn unbroken and the one going across has a gap, `──│──`, so a `┼` between lines always means that they are joined. Boxes are opaque, so a line drawn across one is hidden inside it and joins both edges. Lines that stay inside a box, such as a divider or the lines inside a container box, still show.
 
@@ -61,6 +63,8 @@ A line that ends on a box is attached to it, and the status line says so. It mak
     │         │       └─────────┘       │         │   │   ┌─────────┐
     └─────────┘                         └─────────┘   └──►│   db    │
                                                           └─────────┘
+
+A box with dozens of lines on it takes a moment for each step, since every one of them is routed again. So that it keeps up with the keys, minidraw works out the places you are likely to take the box to next on all the processors of the machine while you look at where it is, and remembers every place it has been in, so going back is instant. If you hold an arrow key down faster than the machine can follow, the box is shown in fewer places on its way, several cells apart, and never trails the key by more than the one place it is working out. The lines end up where they would have, and the box stops when you let go.
 
 To change where a line meets its box, select the line and press `r`: an end slides along the side it is on. Moved away from the side it comes off the box, and it is attached again to whichever box it is on, or one cell short of, when you press `Enter`. Moving a line by itself with `m` takes it off its boxes in the same way. Deleting a box leaves its lines where they are. A box moved or resized onto the end of a line takes that line.
 
@@ -284,6 +288,8 @@ That is all the arranging there is so far. The boxes of a layer are in the order
 
 The arrows are then drawn between the boxes where those are. Each is a connector as you would draw one in the editor, attached to its two boxes, and it is routed the same way: straight down where the one box is above the other, with as few corners as will do otherwise, round the boxes in its way, and clear of the other lines where there is room. Arrows that can be straight lines are given their places first; the others follow in the order they are written in, so of two that want the same way the one written first has it. Where many arrows leave one box, or pass between the same two layers, the lines run into each other, since there are four rows between two layers however many lines want to pass. Move the boxes where they belong in the editor, and the arrows follow.
 
+A large description opens quickly: two hundred boxes with three hundred arrows between them in two thirds of a second on a machine with four processors, and in a second on one with one.
+
 What opens is a new drawing, not the file. The status line says `New drawing from shop.txt: 8 shapes` and shows no file name, the boxes and lines are shapes like any others, and minidraw never writes to the description:
 
 - `w` asks for a name, as in any drawing that has no file yet, and if the name you type is the description's, it asks before it writes over it.
@@ -418,7 +424,7 @@ In the editor, `E` exports, and so does `:export flow.txt`, which is `E`, `t` an
     go test ./...
     go test -race ./...
 
-The first takes a little over a minute and the second, with the race detector, about eight.
+The first takes about a minute and a half and the second, with the race detector, about nine, on a machine with four processors. The editor's tests are eight and a half of those nine, out of the ten minutes that `go test` gives a package.
 
 Some of the tests make up their own cases from a seed: random tidying, and random keys with groups, with tidying and with the grid. Each has one seed that it runs with by default. `internal/seeds/seeds.txt` is the list of the seeds they have been run with, and they pass with every one of them:
 

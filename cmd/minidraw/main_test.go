@@ -149,6 +149,47 @@ func TestBadArguments(t *testing.T) {
 	}
 }
 
+// -version says which minidraw this is, on the standard output, and needs
+// no terminal. The same number is the first thing -h says.
+func TestVersion(t *testing.T) {
+	const want = "minidraw 1.0.0"
+	for _, args := range [][]string{{"-version"}, {"--version"}} {
+		if stdout, stderr, code := runProgram(t, args...); stdout != want+"\n" || stderr != "" || code != 0 {
+			t.Errorf("minidraw %q: exit %d, stdout %q, stderr %q; want exit 0 and %q", args, code, stdout, stderr, want)
+		}
+	}
+	stdout, stderr, code := runProgram(t, "-h")
+	if first, _, _ := strings.Cut(stderr, "\n"); code != 0 || stdout != "" || !strings.HasPrefix(first, want+",") {
+		t.Errorf("minidraw -h: exit %d, stdout %q, first line %q; want exit 0 and a first line that begins %q", code, stdout, first, want)
+	}
+	if !strings.Contains(stderr, "minidraw -version\n") || !strings.Contains(stderr, "\n  -version\n") {
+		t.Errorf("minidraw -h does not have -version among its usage lines and its options:\n%s", stderr)
+	}
+
+	dir := t.TempDir()
+	for _, tt := range []struct {
+		args    []string
+		mention string
+	}{
+		{[]string{"-version", "a.mdr"}, `it opens no file, so "a.mdr" has no place after it`},
+		{[]string{"-version", "-play", ""}, "does not go with -play"},
+		{[]string{"-size", "80x24", "-version"}, "does not go with -size"},
+		{[]string{"-version", "-cursor"}, "does not go with -cursor"},
+		{[]string{"-version", "-canvas", "40x10"}, "does not go with -canvas"},
+		{[]string{"-version", "-export", "txt", "a.mdr"}, "does not go with -export"},
+		{[]string{"-run", "cmds.txt", "-version", "a.mdr"}, "does not go with -run"},
+		{[]string{"-version", "-overwrite"}, "does not go with -overwrite"},
+	} {
+		stdout, stderr, code := runProgramIn(t, dir, tt.args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, tt.mention) {
+			t.Errorf("minidraw %q: exit %d, stdout %q, stderr %q; want exit 2 and a message mentioning %q", tt.args, code, stdout, stderr, tt.mention)
+		}
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Errorf("-version with a file named left %d files in the folder (%v); it opens and begins none", len(left), err)
+	}
+}
+
 // Started without a terminal, the program says so and ends; it must not sit
 // waiting for keys that cannot come.
 func TestRefusesToRunWithoutATerminal(t *testing.T) {

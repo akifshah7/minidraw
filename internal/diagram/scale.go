@@ -121,6 +121,7 @@ func (g *Drag) scaling() *scaling {
 // Any other line with an end on a box stays as it is unless one of the
 // boxes comes to lie on it; then it goes round that box.
 func (g *Drag) Scale(c Corner, dx, dy int) (int, int) {
+	g.unforeseen()
 	g.Squeezed, g.Tied = false, false
 	if len(g.shapes) == 0 {
 		return 0, 0

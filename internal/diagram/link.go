@@ -2,7 +2,9 @@ package diagram
 
 import (
 	"errors"
+	"runtime"
 	"slices"
+	"sync"
 )
 
 // Errors returned when two boxes cannot be connected.
@@ -42,7 +44,9 @@ const costSeat = 3 * costCorner
 // The pairs are tried from the one that could do best, going by how far
 // apart its two cells are and the corners that sides so placed need at
 // the least, and no further than the first that could not do better than
-// the best route found.
+// the best route found. Where the machine has more than one processor
+// they are routed side by side, which changes how long it takes and
+// nothing else: the line is the one that trying them in turn gives.
 func (d *Document) Connect(from, to *Box, head bool) (*Line, error) {
 	switch {
 	case from == to:
@@ -55,7 +59,7 @@ func (d *Document) Connect(from, to *Box, head bool) (*Line, error) {
 	l.Ends[1].Arrow = head
 	asIs := func(m *Line) []Point { return m.Points }
 	none := func(*Line) bool { return false }
-	apart := d.apart(l, nil, none, none)
+	off := keeping(d.apart(l, nil, none, none))
 	busy := d.busy(boxes[:])
 
 	// Every pair of sides, with the ends where they would sit and the
@@ -98,19 +102,21 @@ func (d *Document) Connect(from, to *Box, head bool) (*Line, error) {
 	}
 	slices.SortStableFunc(pairs, func(x, y pair) int { return x.least - y.least })
 
-	var best []Point
-	var ends [2]End
-	cost := 0
-	for _, p := range pairs {
-		if best != nil && p.least >= cost {
-			break // nor can any of the pairs after it do better
-		}
-		l.Ends = p.ends
-		hint := []Point{l.Ends[0].Attach.Cell(from), l.Ends[1].Attach.Cell(to)}
-		c := d.course(l, hint, apart...)
+	// The route of a pair, and what it costs with its ends where they
+	// are. No pair's route depends on another's, so the pairs can be
+	// routed side by side, each on a line of its own to try its ends on.
+	type found struct {
+		pts   []Point
+		total int
+	}
+	route := func(p pair) found {
+		tried := *l
+		tried.Ends = p.ends
+		hint := []Point{tried.Ends[0].Attach.Cell(from), tried.Ends[1].Attach.Cell(to)}
+		c := d.courseOff(&tried, hint, off)
 		pts := c.route()
 		if pts == nil {
-			continue // a side with the edge of the canvas beside it
+			return found{} // a side with the edge of the canvas beside it
 		}
 		total := c.score(pts)
 		for _, at := range hint {
@@ -118,8 +124,62 @@ func (d *Document) Connect(from, to *Box, head bool) (*Line, error) {
 				total += costSeat
 			}
 		}
-		if best == nil || total < cost {
-			best, ends, cost = pts, l.Ends, total
+		return found{pts, total}
+	}
+	// beaten reports whether pair i need not be routed: one before it has
+	// a route that costs no more than the least that i could.
+	routed, routes := make([]bool, len(pairs)), make([]found, len(pairs))
+	beaten := func(i int) bool {
+		for j := range i {
+			if routed[j] && routes[j].pts != nil && routes[j].total <= pairs[i].least {
+				return true
+			}
+		}
+		return false
+	}
+	if hands := min(runtime.GOMAXPROCS(0), len(pairs)); hands > 1 {
+		var all sync.WaitGroup
+		var mu sync.Mutex
+		next := 0
+		for range hands {
+			all.Add(1)
+			go func() {
+				defer all.Done()
+				for {
+					mu.Lock()
+					i := next
+					next++
+					skip := i < len(pairs) && beaten(i)
+					mu.Unlock()
+					if i >= len(pairs) {
+						return
+					}
+					if skip {
+						continue
+					}
+					r := route(pairs[i])
+					mu.Lock()
+					routed[i], routes[i] = true, r
+					mu.Unlock()
+				}
+			}()
+		}
+		all.Wait()
+	}
+
+	// The pairs in their order, as if they had been routed one by one.
+	var best []Point
+	var ends [2]End
+	cost := 0
+	for i, p := range pairs {
+		if best != nil && p.least >= cost {
+			break // nor can any of the pairs after it do better
+		}
+		if !routed[i] {
+			routed[i], routes[i] = true, route(p)
+		}
+		if r := routes[i]; r.pts != nil && (best == nil || r.total < cost) {
+			best, ends, cost = r.pts, p.ends, r.total
 		}
 	}
 	if best == nil {

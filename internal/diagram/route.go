@@ -159,8 +159,13 @@ func tracksOf(pts []Point) []track {
 // more in a row in common, as lines drawn to branch from each other do,
 // and lines that only cross do not.
 func runTogether(a, b []Point) bool {
-	for _, s := range tracksOf(a) {
-		for _, t := range tracksOf(b) {
+	return tracksTogether(tracksOf(a), tracksOf(b))
+}
+
+// tracksTogether is runTogether for two lines by their straight parts.
+func tracksTogether(a, b []track) bool {
+	for _, s := range a {
+		for _, t := range b {
 			if s.level() != t.level() {
 				continue
 			}
@@ -194,16 +199,53 @@ type cost struct {
 // box in a container be joined to one outside; and a box that a free end
 // lies in cannot be kept out of.
 func (d *Document) course(l *Line, hint []Point, apart ...keep) *course {
-	ends := d.anchors(l, hint)
-	c := &course{d: d, a: ends[0], b: ends[1]}
+	return d.courseOff(l, hint, keeping(apart))
+}
+
+// kept is what a route keeps apart from as a course counts it: what the
+// single cells cost, which cells those are, and the straight parts of the
+// lines. It is not changed once made, so the courses of the routes that
+// are tried for one line can all have the same.
+type kept struct {
+	costs  []cost
+	stops  []Point
+	tracks []track
+}
+
+// keeping returns apart as a course counts it.
+func keeping(apart []keep) *kept {
+	cells, parts := 0, 0
 	for _, k := range apart {
 		if len(k.pts) == 1 {
-			c.costs = append(c.costs, cost{Rect{X: k.pts[0].X, Y: k.pts[0].Y, W: 1, H: 1}, k.each})
-			c.stops = append(c.stops, k.pts[0])
+			cells++
 		}
-		c.tracks = append(c.tracks, tracksOf(k.pts)...)
+		parts += max(len(k.pts)-1, 0)
 	}
-	for _, x := range d.Boxes() {
+	off := &kept{}
+	if cells > 0 {
+		off.costs, off.stops = make([]cost, 0, cells), make([]Point, 0, cells)
+	}
+	if parts > 0 {
+		off.tracks = make([]track, 0, parts)
+	}
+	for _, k := range apart {
+		if len(k.pts) == 1 {
+			off.costs = append(off.costs, cost{Rect{X: k.pts[0].X, Y: k.pts[0].Y, W: 1, H: 1}, k.each})
+			off.stops = append(off.stops, k.pts[0])
+		}
+		for i := 1; i < len(k.pts); i++ {
+			r := RectFromCorners(k.pts[i-1], k.pts[i])
+			off.tracks = append(off.tracks, track{Point{r.X, r.Y}, Point{r.Right(), r.Bottom()}})
+		}
+	}
+	return off
+}
+
+// inTheWay returns the boxes among boxes that are in the way of l, whose
+// ends are ends: every one that would hide the line where it ran through.
+func inTheWay(l *Line, ends [2]anchor, boxes []*Box) []*Box {
+	walls := make([]*Box, 0, len(boxes))
+	for _, x := range boxes {
 		if x.id == l.Ends[0].Attach.Box || x.id == l.Ends[1].Attach.Box {
 			continue
 		}
@@ -216,9 +258,25 @@ func (d *Document) course(l *Line, hint []Point, apart ...keep) *course {
 			}
 		}
 		if !open {
-			c.walls = append(c.walls, x)
+			walls = append(walls, x)
 		}
 	}
+	return walls
+}
+
+// walls returns the boxes in the way of l on the route hint, as its course
+// has them, for what needs to know no more of the course than that.
+func (d *Document) walls(l *Line, hint []Point) []*Box {
+	return inTheWay(l, d.anchors(l, hint), d.Boxes())
+}
+
+// courseOff is course for a line that keeps apart from what off holds.
+func (d *Document) courseOff(l *Line, hint []Point, off *kept) *course {
+	ends := d.anchors(l, hint)
+	boxes := d.Boxes()
+	c := &course{d: d, a: ends[0], b: ends[1], stops: off.stops, tracks: off.tracks}
+	c.costs = append(make([]cost, 0, len(off.costs)+2+2*len(boxes)), off.costs...)
+	c.walls = inTheWay(l, ends, boxes)
 	a, b := c.a, c.b
 	if a.box != nil && b.box != nil && a.box != b.box {
 		c.tucked = b.box.Rect.Contains(a.at.to(a.out)) || a.box.Rect.Contains(b.at.to(b.out))
@@ -349,7 +407,7 @@ func (d *Document) joints(l *Line, on []Point) []Point {
 		}
 		for e, end := range m.Ends {
 			at, next := m.end(e)
-			if d.Box(end.Attach.Box) != nil || at == on[0] || at == on[len(on)-1] || passes(on, at.to(dirOf(at, next))) {
+			if at == on[0] || at == on[len(on)-1] || !passes(on, at) || d.Box(end.Attach.Box) != nil || passes(on, at.to(dirOf(at, next))) {
 				continue
 			}
 			for i := 1; i < len(on); i++ {
@@ -409,7 +467,11 @@ func (d *Document) behind(l *Line, route []Point) int {
 	if len(route) < 2 {
 		return 0
 	}
-	return d.course(l, route).behind(route)
+	n := 0
+	for _, x := range d.walls(l, route) {
+		n += cellsBehind(route, x.Rect)
+	}
+	return n
 }
 
 // apart returns what a route for l should keep apart from, l being on the
@@ -427,8 +489,15 @@ func (d *Document) behind(l *Line, route []Point) int {
 // with them. Of the ones that waiting returns true for, which have no route
 // yet, only the cells of their ends count.
 func (d *Document) apart(l *Line, on []Point, together, waiting func(*Line) bool) []keep {
-	var out []keep
 	boxes := d.boxesByID()
+	// A line is kept apart from as itself and from four cells at the most,
+	// which are all in one slice.
+	out := make([]keep, 0, 5*len(d.shapes))
+	cells := make([]Point, 0, 4*len(d.shapes))
+	cell := func(p Point, each int) {
+		cells = append(cells, p)
+		out = append(out, keep{cells[len(cells)-1:], each})
+	}
 	for _, s := range d.shapes {
 		m, ok := s.(*Line)
 		if !ok || m == l || len(m.Points) < 2 || together(m) {
@@ -440,14 +509,14 @@ func (d *Document) apart(l *Line, on []Point, together, waiting func(*Line) bool
 		for e, end := range m.Ends {
 			if b := boxes[end.Attach.Box]; b != nil {
 				exit := end.Attach.Cell(b).to(end.Attach.Out())
-				out = append(out, keep{[]Point{exit}, costShared})
+				cell(exit, costShared)
 				if end.Arrow {
-					out = append(out, keep{[]Point{exit.to(end.Attach.Out())}, costByHead})
+					cell(exit.to(end.Attach.Out()), costByHead)
 				}
 				continue
 			}
 			if at, _ := m.end(e); !passes(on, at) {
-				out = append(out, keep{[]Point{at}, costShared})
+				cell(at, costShared)
 			}
 		}
 	}
@@ -523,9 +592,23 @@ func (c *course) score(route []Point) int {
 	a, b := c.a, c.b
 	n := len(route)
 	total := (n - 2) * costCorner
+	// Only what lies where the route goes can cost it anything, which is
+	// little of all there is on a large drawing.
+	reach := extentOf(route)
+	costs, tracks := make([]cost, 0, 16), make([]track, 0, 16)
+	for _, w := range c.costs {
+		if w.in.Overlaps(reach) {
+			costs = append(costs, w)
+		}
+	}
+	for _, t := range c.tracks {
+		if t.within(reach) {
+			tracks = append(tracks, t)
+		}
+	}
 	for i := 1; i < n; i++ {
 		p, q := route[i-1], route[i]
-		total += (abs(q.X-p.X)+abs(q.Y-p.Y))*costCell + c.run(p, q)
+		total += (abs(q.X-p.X)+abs(q.Y-p.Y))*costCell + run(costs, tracks, p, q)
 		if i > 1 && c.beside(p) {
 			total += costBeside
 		}
@@ -549,14 +632,29 @@ func (c *course) score(route []Point) int {
 	return total
 }
 
+// extentOf returns the smallest area that holds the route.
+func extentOf(route []Point) Rect {
+	lo, hi := route[0], route[0]
+	for _, p := range route[1:] {
+		lo, hi = Point{min(lo.X, p.X), min(lo.Y, p.Y)}, Point{max(hi.X, p.X), max(hi.Y, p.Y)}
+	}
+	return RectFromCorners(lo, hi)
+}
+
+// within reports whether the track has a cell in the area r.
+func (t track) within(r Rect) bool {
+	return t.from.X <= r.Right() && t.to.X >= r.X && t.from.Y <= r.Bottom() && t.to.Y >= r.Y
+}
+
 // run is what the cells of the straight part of a route from p to q, not
-// counting p, cost on top of their length.
-func (c *course) run(p, q Point) int {
+// counting p, cost on top of their length, given what cells cost more
+// than that and the straight parts of the other lines.
+func run(costs []cost, tracks []track, p, q Point) int {
 	total := 0
-	for _, w := range c.costs {
+	for _, w := range costs {
 		total += cellsIn(p, q, w.in) * w.each
 	}
-	for _, t := range c.tracks {
+	for _, t := range tracks {
 		in := Rect{X: t.from.X, Y: t.from.Y, W: t.to.X - t.from.X + 1, H: t.to.Y - t.from.Y + 1}
 		if t.level() == (p.Y == q.Y) {
 			total += cellsIn(p, q, in) * costShared
@@ -615,7 +713,7 @@ func (d *Document) GoRound(boxes []*Box) int {
 			continue
 		}
 		hit := false
-		for _, x := range d.course(l, l.Points).walls {
+		for _, x := range d.walls(l, l.Points) {
 			hit = hit || (slices.Contains(boxes, x) && cellsBehind(l.Points, x.Rect) > 0)
 		}
 		if !hit {
@@ -727,13 +825,14 @@ func (c *course) route() []Point {
 				}
 			}
 		}
+		over := extentOf(route)
 		for _, t := range c.tracks {
-			if c.runsAlong(route, t) && !slices.Contains(beside, t) {
+			if t.within(over) && c.runsAlong(route, t) && !slices.Contains(beside, t) {
 				beside, more = append(beside, t), true
 			}
 		}
 		for _, p := range c.stops {
-			if t := (track{p, p}); passes(route, p) && !slices.Contains(beside, t) {
+			if t := (track{p, p}); over.Contains(p) && passes(route, p) && !slices.Contains(beside, t) {
 				beside, more = append(beside, t), true
 			}
 		}
@@ -778,11 +877,10 @@ func union(a, b Rect) Rect {
 // that turns anywhere else can be pushed sideways onto them without getting
 // worse.
 //
-// The way through the crossings is found by going on from the cheapest
-// place reached so far, over and over, until the far end is the cheapest
-// (Dijkstra's algorithm). A cell behind a box costs far more than any way
-// round, so the route goes behind one only where there is no way round, and
-// then behind as little as it can.
+// The way through the crossings is found by searchAlong (search.go). A
+// cell behind a box costs far more than any way round, so the route goes
+// behind one only where there is no way round, and then behind as little
+// as it can.
 func (c *course) search(round []*Box, beside []track) []Point {
 	a, b := c.a, c.b
 	if a.out == 0 {
@@ -839,309 +937,10 @@ func (c *course) grid(round []*Box, beside []track) (xs, ys []int) {
 	return gridLines(xs, canvas.W), gridLines(ys, canvas.H)
 }
 
-// searchAlong returns the best route from end a, which is attached to a
-// box, to end b that makes its corners where the given columns and rows
-// cross, and what the search counted it to cost. The columns and rows are
-// in order and include the ones of the cells that the two ends are left
-// through.
-func (c *course) searchAlong(xs, ys []int) ([]Point, int) {
-	a, b, d := c.a, c.b, c.d
-	start, goal := a.at.to(a.out), b.at
-	if b.out != 0 {
-		goal = b.at.to(b.out)
-	}
-	mid := Point{X: (start.X + goal.X) / 2, Y: (start.Y + goal.Y) / 2}
-	w, h := len(xs), len(ys)
-
-	// What the cells cost on top of their length: the one at each crossing,
-	// which depends on whether it is come to along the row (onRow) or
-	// along the column (onCol), and the ones between it and the next
-	// crossing to the east and to the south.
-	onRow, onCol := make([]int, w*h), make([]int, w*h)
-	east, south := make([]int, w*h), make([]int, w*h)
-	for _, area := range c.costs {
-		x0, _ := slices.BinarySearch(xs, area.in.X)
-		x1, _ := slices.BinarySearch(xs, area.in.Right()+1)
-		y0, _ := slices.BinarySearch(ys, area.in.Y)
-		y1, _ := slices.BinarySearch(ys, area.in.Bottom()+1)
-		for yi := y0; yi < y1; yi++ {
-			for xi := x0; xi < x1; xi++ {
-				onRow[yi*w+xi] += area.each
-				onCol[yi*w+xi] += area.each
-			}
-			for xi := max(x0-1, 0); xi < min(x1, w-1); xi++ {
-				east[yi*w+xi] += between(xs[xi], xs[xi+1], area.in.X, area.in.Right()) * area.each
-			}
-		}
-		for xi := x0; xi < x1; xi++ {
-			for yi := max(y0-1, 0); yi < min(y1, h-1); yi++ {
-				south[yi*w+xi] += between(ys[yi], ys[yi+1], area.in.Y, area.in.Bottom()) * area.each
-			}
-		}
-	}
-
-	// Another line costs the cells it is in: a lot along it, little across.
-	for _, t := range c.tracks {
-		x0, _ := slices.BinarySearch(xs, t.from.X)
-		x1, _ := slices.BinarySearch(xs, t.to.X+1)
-		y0, _ := slices.BinarySearch(ys, t.from.Y)
-		y1, _ := slices.BinarySearch(ys, t.to.Y+1)
-		if t.level() {
-			if y0 == y1 { // between two rows: crossed by the columns
-				for xi := x0; xi < x1 && y0 > 0 && y0 < h; xi++ {
-					south[(y0-1)*w+xi] += costMet
-				}
-				continue
-			}
-			for xi := x0; xi < x1; xi++ {
-				onRow[y0*w+xi] += costShared
-				onCol[y0*w+xi] += costMet
-			}
-			for xi := max(x0-1, 0); xi < min(x1, w-1); xi++ {
-				east[y0*w+xi] += between(xs[xi], xs[xi+1], t.from.X, t.to.X) * costShared
-			}
-			continue
-		}
-		if x0 == x1 {
-			for yi := y0; yi < y1 && x0 > 0 && x0 < w; yi++ {
-				east[yi*w+x0-1] += costMet
-			}
-			continue
-		}
-		for yi := y0; yi < y1; yi++ {
-			onCol[yi*w+x0] += costShared
-			onRow[yi*w+x0] += costMet
-		}
-		for yi := max(y0-1, 0); yi < min(y1, h-1); yi++ {
-			south[yi*w+x0] += between(ys[yi], ys[yi+1], t.from.Y, t.to.Y) * costShared
-		}
-	}
-
-	// A place in the search is a crossing together with the direction it
-	// was reached in, since what a step costs depends on whether it turns.
-	dirs := [4]Dir{North, East, South, West}
-	node := func(xi, yi, heading int) int { return (yi*w+xi)*4 + heading }
-	const far = int(^uint(0) >> 1)
-	spent := make([]int, w*h*4)
-	from := make([]int, len(spent))
-	done := make([]bool, len(spent))
-	for i := range spent {
-		spent[i], from[i] = far, -1
-	}
-	at := func(n int) Point { return Point{X: xs[n/4%w], Y: ys[n/4/w]} }
-	sx, _ := slices.BinarySearch(xs, start.X)
-	sy, _ := slices.BinarySearch(ys, start.Y)
-	gx, _ := slices.BinarySearch(xs, goal.X)
-	gy, _ := slices.BinarySearch(ys, goal.Y)
-	// The way the goal is reached counts too: an attached end has one more
-	// corner unless it is reached heading straight for it, and a free end
-	// should point the way it did. It cannot be reached heading the way
-	// the line has to leave it.
-	arrive := func(n int) int {
-		dir := dirs[n%4]
-		switch {
-		case spent[n] == far, b.out != 0 && dir == b.out:
-			return far
-		case b.out != 0 && dir != b.out.opposite():
-			// A corner in the cell next to the box, like any other.
-			total := spent[n] + costCorner
-			if c.beside(goal) {
-				total += costBeside
-			}
-			if c.headed(goal) {
-				total += costHead
-			}
-			if upright := b.out == North || b.out == South; (upright && goal.X != mid.X) || (!upright && goal.Y != mid.Y) {
-				total += costOffMiddle
-			}
-			return total
-		case b.out == 0 && b.want != 0 && dir != b.want:
-			return spent[n] + costTurned
-		}
-		return spent[n]
-	}
-	// The cells straight out from an end: in its row if it points along
-	// the row, in its column otherwise.
-	ahead := b.out
-	if ahead == 0 {
-		ahead = b.want
-	}
-	straight := func(p, q Point) bool {
-		for _, end := range []struct {
-			at  Point
-			dir Dir
-		}{{start, a.out}, {goal, ahead}} {
-			switch end.dir {
-			case East, West:
-				if p.Y == end.at.Y && q.Y == end.at.Y {
-					return true
-				}
-			case North, South:
-				if p.X == end.at.X && q.X == end.at.X {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	first := node(sx, sy, slices.Index(dirs[:], a.out))
-	spent[first] = 0
-	todo := reached{{0, first}}
-	arrived := far
-	for len(todo) > 0 {
-		// The cheapest place not yet done, and of two as cheap the first in
-		// the grid, so that the same search always gives the same route.
-		cur := todo.pop()[1]
-		if done[cur] {
-			continue
-		}
-		if spent[cur] > arrived {
-			break // nothing left can do better than the way already found
-		}
-		done[cur] = true
-		xi, yi, heading := cur/4%w, cur/4/w, cur%4
-		if xi == gx && yi == gy {
-			arrived = min(arrived, arrive(cur))
-		}
-		p := at(cur)
-		for turn, dir := range dirs {
-			if turn == (heading+2)%4 {
-				continue // no turning back
-			}
-			nx, ny := xi, yi
-			switch dir {
-			case North:
-				ny--
-			case South:
-				ny++
-			case West:
-				nx--
-			case East:
-				nx++
-			}
-			if nx < 0 || nx >= w || ny < 0 || ny >= h {
-				continue
-			}
-			// The cells on the way there, and the one there.
-			var extra int
-			switch dir {
-			case North:
-				extra = south[ny*w+nx] + onCol[ny*w+nx]
-			case South:
-				extra = south[yi*w+xi] + onCol[ny*w+nx]
-			case West:
-				extra = east[ny*w+nx] + onRow[ny*w+nx]
-			case East:
-				extra = east[yi*w+xi] + onRow[ny*w+nx]
-			}
-			next := node(nx, ny, turn)
-			q := at(next)
-			length := abs(q.X-p.X) + abs(q.Y-p.Y)
-			total := spent[cur] + length*costCell + extra
-			// The cells between two crossings are straight out from an
-			// end only if the step is along its row or column.
-			switch {
-			case straight(p, q):
-			case straight(q, q):
-				total += (length - 1) * costAside
-			default:
-				total += length * costAside
-			}
-			if turn != heading {
-				total += costCorner
-				if c.beside(p) {
-					total += costBeside
-				}
-				if c.headed(p) {
-					total += costHead
-				}
-				if upright := dir == North || dir == South; (upright && p.X != mid.X) || (!upright && p.Y != mid.Y) {
-					total += costOffMiddle
-				}
-			}
-			if total < spent[next] {
-				spent[next], from[next] = total, cur
-				todo.push([2]int{total, next})
-			}
-		}
-	}
-
-	best, bestCost := -1, far
-	for heading := range dirs {
-		n := node(gx, gy, heading)
-		if total := arrive(n); total < bestCost {
-			best, bestCost = n, total
-		}
-	}
-	if best < 0 {
-		return nil, 0
-	}
-	var route []Point
-	if b.out != 0 {
-		route = append(route, b.at)
-	}
-	for n := best; n >= 0; n = from[n] {
-		route = append(route, at(n))
-	}
-	route = append(route, a.at)
-	slices.Reverse(route)
-	route, _ = tidyPoints(route, 0)
-	if !d.routeFits(route, a, b) {
-		return nil, 0
-	}
-	return route, bestCost
-}
-
 // between counts the whole numbers between p and q, which is the larger,
 // that are from lo to hi.
 func between(p, q, lo, hi int) int {
 	return max(min(q-1, hi)-max(p+1, lo)+1, 0)
-}
-
-// reached holds the places a search has got to and has still to go on
-// from, each as what it cost to get there and its number. It is kept as a
-// heap: the cheapest is at the front, and of two as cheap the one with the
-// smaller number.
-type reached [][2]int
-
-func (r reached) before(i, j int) bool {
-	return r[i][0] < r[j][0] || (r[i][0] == r[j][0] && r[i][1] < r[j][1])
-}
-
-func (r *reached) push(x [2]int) {
-	h := append(*r, x)
-	for i := len(h) - 1; i > 0; {
-		up := (i - 1) / 2
-		if !h.before(i, up) {
-			break
-		}
-		h[i], h[up] = h[up], h[i]
-		i = up
-	}
-	*r = h
-}
-
-// pop takes the place at the front off.
-func (r *reached) pop() [2]int {
-	h := *r
-	front, last := h[0], len(h)-1
-	h[0] = h[last]
-	h = h[:last]
-	for i := 0; ; {
-		least := i
-		for _, down := range [2]int{2*i + 1, 2*i + 2} {
-			if down < last && h.before(down, least) {
-				least = down
-			}
-		}
-		if least == i {
-			break
-		}
-		h[i], h[least] = h[least], h[i]
-		i = least
-	}
-	*r = h
-	return front
 }
 
 // gridLines returns the rows or columns to search along: those of vals that

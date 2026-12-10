@@ -60,11 +60,16 @@ func (s *Session) InputPending() bool { return s.decoder.Pending() }
 // InputIdle says no more input arrived after InputPending reported true.
 func (s *Session) InputIdle() { s.keys(s.decoder.Flush()) }
 
-func (s *Session) keys(keys []input.Key) {
-	for _, k := range keys {
-		s.Editor.HandleKey(k)
-	}
-}
+func (s *Session) keys(keys []input.Key) { s.Editor.HandleKeys(keys) }
+
+// Progress returns a channel that is sent to when the editor, which has
+// put off keys that it could not act on at once (see
+// editor.Editor.Behind), may be able to act on them: the caller should
+// then call CatchUp and paint. It is nil when there are no such keys.
+func (s *Session) Progress() <-chan struct{} { return s.Editor.Progress() }
+
+// CatchUp lets the editor act on keys that it has put off.
+func (s *Session) CatchUp() { s.Editor.CatchUp() }
 
 // Resize says the terminal has changed size and is now w columns by h
 // rows. The next Paint writes the whole screen, also when that is the size
@@ -153,6 +158,8 @@ func Run(ed *editor.Editor, host Host) (err error) {
 				return ErrInputClosed
 			}
 			s.Input(b)
+		case <-s.Progress():
+			s.CatchUp()
 		case <-idle:
 			s.InputIdle()
 		case <-host.Resized:

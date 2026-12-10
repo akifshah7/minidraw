@@ -2,7 +2,230 @@
 
 What changed, newest first. [FEATURES.md](FEATURES.md) has the whole plan.
 
-## Unreleased
+## 1.0.0
+
+10 December 2026. The first version with a number: everything below is
+in it.
+
+### The open items, each kept or left
+
+FEATURES.md had 83 open items: 6 that this version found, and 77 from
+before. The 77 were gone through one by one, and each is now kept, as
+something still to be done, or left, with the reason.
+
+#### Changed
+
+- None of the 77 turned out to be done, so none is ticked. About three
+  dozen can be tried, and were, on this build, with scripts of keys,
+  files of commands and descriptions: what each says the program does
+  now is what it does. The others are things it has no key, option or
+  word for.
+- 41 are kept, which with the 6 makes 47 open items. They are what a
+  drawing still cannot have or lose: SVG, a label on a line, line
+  styles, a line with more corners, front and back, one shape of a
+  group, a mark for what is locked, the rest of the grid, autosave, a
+  file changed by something else, more of the `:` line and of `:find`,
+  wide characters in a name, the rest of the mouse (a drag that
+  scrolls, a click that adds, drawing by dragging, the end of a line,
+  the wheel), the layout and the arrows of a description, a help
+  screen, a canvas that grows, and the tests.
+- 36 are left. They are in a new last section of FEATURES.md, "Looked
+  at and left", under the part of the plan they came from, each with
+  what it was and why it is left, next to the two that were there
+  already. The reasons are of four kinds: there is a way already, in a
+  key or two (a style for new boxes, moving a guide, a text that
+  belongs to its box, completion of file names); the terminal does not
+  say (a button let go outside the window, how emoji are measured,
+  text from right to left); it is so on purpose (a box that only an
+  arrow names, the title row); or a drawing that is plain text has no
+  place for it (colour, an undo history that outlasts the editor).
+- Three of the kept items say more than they did. The tests of random
+  clicks and drags are not the only ones with one seed: nine more
+  have. A drawing keeps the canvas it was begun with, and `-canvas`
+  is refused for one that is there, so its size is changed only by
+  hand in its file. And `:find 日本` asks `Find what?`, since the wide
+  characters are left out as they are typed.
+#### Checked
+
+- All the tests once more, on the code as it is released, after the
+  last change to it: `gofmt -l` and `go vet ./...` say nothing,
+  `go test ./...` passes in 1 min 31 s, `go test -race ./...` in
+  8 min 50 s, of which the editor's tests are 8 min 32 s of the ten
+  they may take, and the tests of random cases with each of the 15
+  seeds of the list in 8 min 6 s. Nothing failed in this run or in the
+  one before it, so nothing had to be fixed.
+
+### The number, the help and the README
+
+#### Added
+
+- `minidraw -version` prints `minidraw 1.0.0` on the standard output
+  and exits with status 0. It needs no terminal and opens nothing: with
+  a file named after it, or with any other option, it is refused as the
+  other options are that do not go together, with exit status 2.
+- `minidraw -h` begins with the same line, `minidraw 1.0.0, a diagram
+  editor for the terminal`, has `minidraw -version` among its usage
+  lines, and says how a click and a drag of the mouse are written in a
+  `-play` script, which it left out.
+- The number is the constant `version` in `cmd/minidraw/main.go`, and
+  is in no other place in the code. It is not the number in the first
+  line of a drawing's file, which is that of the format and is still 1,
+  2 or 3. `TestVersion` checks what is printed and what is refused.
+
+#### Changed
+
+- README: it says which version it is about and how to ask the program;
+  `-version` and `-h` are among the commands at the top; `Ctrl+Q` is
+  named as a key that quits, which it is; the tests are
+  timed as they run now. It no longer says that the boxes of a
+  description are put in rows and that where they go is not worked out,
+  which has not been so since the layout by layers, and it says how
+  long a large description takes to open.
+- FEATURES.md: `-version` is ticked, and the plan says that what is
+  checked is version 1.0.0. What this version found and left
+  open is listed where it belongs: the build in what `-version` prints,
+  presses taken together that go past a cell one press would have
+  stopped at, a measurement of a key held down that can be run again,
+  and how little room the editor's tests have left under the race
+  detector. What was found and decided against has a section of its
+  own at the end, with the reasons: a turn that waits for the one place
+  being worked out, and every processor at work under a key held down.
+- DESIGN.md says where the number is kept.
+
+#### Checked
+
+- `go vet ./...` says nothing. `go test ./...` passes in 1 min 24 s and
+  `go test -race ./...` in 8 min 45 s, of which the editor's tests are
+  8 min 27 s, on a machine with four processors. Nothing failed, so
+  nothing was fixed.
+- The tests of random cases pass with every seed of the list, 15 seeds,
+  in 8 min 23 s (the command is in the README).
+- The examples in the README that show what the program prints for a
+  description, the drawing and the ASCII export of `shop.txt` and the
+  two messages about a description that is wrong, were made again with
+  this build and are what it prints.
+
+### Moving a box that has dozens of arrows on it
+
+A message bus with forty arrows, in a drawing of two hundred boxes, took
+half a second and more for every step of a move, since all forty are
+routed again each time, and a key held down for two seconds went on
+moving the box for most of a minute after it was let go. It now keeps up
+with a key held down, a cell at a time, on a machine with four
+processors, and stops when the key is let go.
+
+#### Changed
+
+- A drag that eight lines or more follow keeps what a step to each place
+  came to, so the box is back in a place it has been in at once. What a
+  step leaves depends only on where it ends, which is what makes that
+  the same drawing.
+- The places the arrow keys are likely to take the box to next are
+  worked out before the key comes, on copies of the drawing, by a hand
+  for every processor (`Drag.Ahead`): the same step again, one to
+  either side, the step back, and up to eight steps on the same way,
+  which come first once the key is held. A place worked out ahead is
+  worked out by the code that makes any step.
+- A key is not kept waiting for a place that is not known yet
+  (`Editor.stepBy`). The box goes as far as is known, the rest is owed,
+  and the editor catches up when a hand says it has done
+  (`Editor.Behind`, `CatchUp`, `Session.Progress`, which `app.Run`
+  waits on along with the keys). When keys come faster than places can
+  be worked out, the box is shown in fewer places, several cells apart,
+  and is never further behind than the one place being worked out.
+- Arrow keys that pile up are a step each where the steps are known,
+  and of the cells the mouse was dragged through while the editor was
+  busy only the last is looked at (`Editor.HandleKeys`).
+- The search for a route is first made back from the far end for a
+  while, which tells the search from the near end what it costs at the
+  least to get past the lines there (`searchBack`), and a crossing is
+  worked out when the search first comes to it. Together with less
+  work in counting what a route costs, a step with forty arrows takes
+  30 to 150 ms on one processor where it took 60 to 280.
+- Picking up a box in a drawing with three hundred lines takes 35 ms
+  where it took 350: which lines run along which is worked out from the
+  parts of each line once, not for every pair anew.
+
+#### Measured
+
+With forty arrows on the box, in the most crowded part of the drawing:
+
+- Four processors, a key repeating thirty times a second: every cell
+  shown, 15 ms after its press at the median and 28 at the most; the
+  box stops 10 to 16 ms after the last press. Turned round: 10 ms. Keys
+  tapped 80 ms apart with turns: 10 ms at the median, 39 at the most.
+- Four processors, forty and fifty presses a second: three to four
+  cells of five shown, up to six apart, 70 to 150 ms behind at the
+  median and under 300 at the most; the box stops 110 to 160 ms after
+  the last press.
+- Two processors, thirty a second: two cells of three shown, 150 ms
+  behind, stopping 150 ms after. One processor: two of five, 200 ms
+  behind, stopping 275 ms after.
+
+#### Unchanged
+
+- The routes. `TestSearchFindsWhatThePlainOneDoes` checks the search
+  against the one it began as, `TestAStepWorkedOutAheadIsTheStepMoveMakes`
+  a drag with places worked out ahead against one without, and
+  `TestAKeyHeldDownIsCaughtUpWith` an editor that is behind against one
+  given its keys one by one.
+
+#### Known limits
+
+- Nothing is kept or worked out ahead on the grid, for a box that is
+  resized, or for a drag by the mouse. There a step with forty arrows
+  still takes its tenth of a second when it is asked for. Mouse reports
+  that pile up meanwhile are one step.
+- A machine with one or two processors, or a keyboard that repeats
+  faster than about thirty-five times a second, does not get every cell
+  of the way shown under a key held down.
+- Several presses taken as one step go as far as they can, as a jump
+  does: where a step in between would have been refused, the box does
+  not stop there if the whole way is free.
+- While a key is held down, every processor is at work.
+
+### Large descriptions open in under a second
+
+A description of two hundred boxes with three hundred arrows took six
+seconds and more to open, nearly all of it in routing the arrows. It
+opens in two thirds of a second, as the same drawing: every arrow is
+where it was.
+
+#### Changed
+
+- The search for a route (`search.go`) goes on from the place that
+  could still be on the cheapest way, counting the cells and the
+  corners it would take from there to the far end with nothing in the
+  way, and no longer from the cheapest place reached so far. With a
+  clear way it goes on from a few places in a hundred.
+- In a crowded drawing that count says little, so the search is first
+  made back from the far end for a while (`searchBack`), which says
+  what it costs at the least to get past the lines there. The two
+  together go on from less than half the places the one did.
+- What a step and a corner cost at a crossing is worked out once, when
+  the search first comes to it, the places a search has reached are
+  kept in trays by what they cost in place of a heap, and what a search
+  works on is kept for the next one. A search in a crowded drawing
+  takes about a sixth of the time it did.
+- `Connect` routes the pairs of sides it tries for an arrow at the same
+  time where the machine has more than one processor, and takes the
+  pair it would have taken had it tried them in turn.
+- On a machine with four processors two hundred boxes with three
+  hundred arrows open in 0.6 to 0.7 seconds where they took 6 to 17,
+  and a hundred boxes with a hundred and twenty arrows in 0.13 where
+  they took 1.2 to 1.8. On one processor the first take 1.0 second.
+
+#### Unchanged
+
+- The routes. Of the ways that cost the same, the one taken is said by
+  a rule that does not depend on the order a search goes in, and it is
+  the one the search took before. The search as it was is kept in the
+  tests, and `TestSearchFindsWhatThePlainOneDoes` checks the new one
+  against it on thousands of lines, route for route.
+  `TestConnectIsTheSameOnOneProcessor` checks that routing the pairs at
+  the same time gives the drawing that routing them in turn gives.
+- `BenchmarkDrawingOfALargeDescription` in `internal/lang` measures the
+  opening of such a description: `go test -bench Drawing ./internal/lang`.
 
 ### The `:` commands from the shell: `-run`
 
@@ -1195,10 +1418,10 @@ As things stand after all of the above.
   change both, and if they are arrows of one circle, which of its boxes
   is at the top.
 - Opening a description takes longer the more arrows it has, and the
-  further they go: about a second for a hundred boxes with a hundred
-  and twenty arrows, three seconds for two hundred boxes with three
-  hundred arrows between boxes near each other in the file, and nine
-  if they are between boxes anywhere.
+  more crowded the drawing is: an eighth of a second for a hundred boxes
+  with a hundred and twenty arrows, and two thirds of a second for two
+  hundred boxes with three hundred arrows, or one second on a machine
+  with one processor.
 - A description is only read. What is changed in the drawing made from
   it does not go back into the description, and opening the description
   again makes the drawing anew, without those changes; they are kept by
